@@ -64,7 +64,7 @@ cargo run --bin webforge-core   # management API di 127.0.0.1:8765
 - **Android bukan OS server.** Foreground service membantu, tetapi optimasi baterai, pembatas proses latar belakang, dan phantom-process killer (Android 12+) tetap bisa menghentikan proses. WebForge Mobile tidak menjanjikan uptime seperti server Linux sungguhan.
 - **Workspace adalah salinan.** Folder dari SAF disalin masuk; perubahan di aplikasi tidak menulis balik ke folder asal, dan sebaliknya.
 - **Terminal terbatas.** Shell Android (`sh`) tanpa paket Linux; perintah seperti `apt`, `composer`, atau `npm` tidak tersedia di Phase 1.
-- **Belum ada HTTPS/ACME.** Static server Phase 1 melayani HTTP saja.
+- **HTTPS lokal self-signed (v0.6.0), tanpa ACME.** Per server dapat diaktifkan HTTPS lewat proxy TLS rustls di core di depan backend HTTP engine; sertifikat CA lokal self-signed dibuat di aplikasi (fingerprint ditampilkan, sertifikat publik dapat diekspor untuk dipasang manual). Browser menampilkan peringatan sampai sertifikat dipercaya manual; ini bukan CA publik. Lihat [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 - **Eksekusi binary dibatasi W^X.** Sejak Android 10, aplikasi tidak boleh mengeksekusi file dari direktori data yang bisa ditulis; kode native yang dibundel harus berada di `nativeLibraryDir` sebagai `.so` di dalam APK. Konsekuensinya: runtime baru hanya bisa datang lewat update APK, bukan unduhan saat aplikasi berjalan. Detailnya di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) dan [docs/RUNTIME_PLAN.md](docs/RUNTIME_PLAN.md).
 
 ## Struktur repo

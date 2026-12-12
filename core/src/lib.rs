@@ -2,6 +2,7 @@ pub mod config;
 pub mod db;
 pub mod db_runtime;
 pub mod framework;
+pub mod https;
 pub mod monitoring;
 pub mod network;
 pub mod node_runtime;
@@ -70,6 +71,7 @@ async fn build_state(config: Config) -> Result<AppState, Box<dyn std::error::Err
         log_tail_offsets: Arc::new(Mutex::new(HashMap::new())),
         health_restarting: Arc::new(Mutex::new(HashSet::new())),
         sftp: Arc::new(sftp::SftpHandle::new()),
+        https_proxies: Arc::new(Mutex::new(HashMap::new())),
     };
     // Probe runtime sekali saat core start; hasilnya masuk cache TTL
     // 60 detik dan tabel runtime_versions.

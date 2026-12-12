@@ -469,6 +469,18 @@ pub fn detect(root: &Path, available_runtimes: &HashSet<String>) -> FrameworkInf
     }
 
     // --- Plain PHP / static ---
+    // Proyek PHP native berstruktur public/ (mis. PR Social Referral Hub:
+    // entry point hanya di public/index.php, config/database di luar
+    // public). Tanpa cabang ini proyek terdeteksi Unknown/static dengan
+    // docroot ".", sehingga server komposit melayani root proyek dan
+    // file di luar public ikut terekspos (nginx mengabaikan .htaccess).
+    if exists(root, "public/index.php") && !exists(root, "index.php") {
+        return make(
+            "Native PHP", "PHP", None, "php", "public",
+            vec!["Document root proyek PHP ini adalah folder public; file di luar public tidak boleh terekspos web".to_string()],
+            detected,
+        );
+    }
     if has_php_file(root) {
         return make("Native PHP", "PHP", None, "php", ".", vec![], detected);
     }
@@ -559,6 +571,27 @@ mod tests {
         let f = detect(&d, &avail(&["static"]));
         assert_eq!(f.framework, "Static HTML");
         assert_eq!(f.readiness, "ready");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn detects_native_php_with_public_docroot() {
+        // Struktur PR Social Referral Hub: tidak ada .php di root,
+        // entry point di public/, database di storage/.
+        let d = fixture(&[
+            ("public/index.php", "<?php echo 1;"),
+            ("storage/database/.gitkeep", ""),
+            ("README.md", "# hub"),
+        ]);
+        let f = detect(&d, &avail(&["static", "php"]));
+        assert_eq!(f.framework, "Native PHP");
+        assert_eq!(f.language, "PHP");
+        assert_eq!(f.recommended_runtime, "php");
+        assert_eq!(f.recommended_document_root, "public");
+        std::fs::remove_dir_all(d).ok();
+        // index.php di root tetap menang: docroot ".".
+        let d = fixture(&[("index.php", "<?php"), ("public/index.php", "<?php")]);
+        assert_eq!(detect(&d, &avail(&["static", "php"])).recommended_document_root, ".");
         std::fs::remove_dir_all(d).ok();
     }
 

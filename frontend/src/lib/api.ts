@@ -4,7 +4,7 @@ import type {
   FrameworkInfo, GitStatus, Health, LanTestResult, LogEntry, MailSettings, MailSettingsBody, MailTestResult, MonitoringCurrent, MonitoringPoint, NetworkInfo,
   NodeProjectInfo, PhpCliResult, PhpRuntimeInfo, PhpSettings, PowerStatus, PythonProjectInfo, PythonRuntimeInfo, SftpResetPasswordResult, SftpSettingsBody, SftpStatus,
   Project, QueryResult, RuntimeInfo, RuntimeTestResult, SecurityStatus, SelfTestResponse, ServerConfig, ServerInstance, ServerLog, SettingsMap,
-  StartupLogEntry, SystemInfo, TableInfo, TerminalHistoryItem, TerminalResult, TestConnectionResult, ValidateConfigResult,
+  HttpsCertExport, StartupLogEntry, SystemInfo, TableInfo, TerminalHistoryItem, TerminalResult, TestConnectionResult, ValidateConfigResult,
 } from './types';
 
 export interface PickDirectoryResult {
@@ -248,6 +248,14 @@ export const api = {
   serverConfig: (id: string) => request<ServerConfig>(`/api/servers/${id}/config`),
   putServerConfig: (id: string, configText: string) =>
     request<{ ok: boolean }>(`/api/servers/${id}/config`, { method: 'PUT', body: JSON.stringify({ config_text: configText }) }),
+  putDocumentRoot: (id: string, documentRoot: string) =>
+    request<ServerInstance>(`/api/servers/${id}/document-root`, { method: 'PUT', body: JSON.stringify({ document_root: documentRoot }) }),
+  putHttps: (id: string, enabled: boolean, httpsPort?: number | null) =>
+    request<ServerInstance>(`/api/servers/${id}/https`, { method: 'PUT', body: JSON.stringify({ enabled, https_port: httpsPort ?? null }) }),
+  regenerateHttpsCert: (id: string) =>
+    request<ServerInstance>(`/api/servers/${id}/https/regenerate-cert`, { method: 'POST' }),
+  exportHttpsCert: (id: string) =>
+    request<HttpsCertExport>(`/api/servers/${id}/https/export-cert`, { method: 'POST' }),
   validateServerConfig: (id: string, configText?: string) =>
     request<ValidateConfigResult>(`/api/servers/${id}/validate-config`, { method: 'POST', body: JSON.stringify({ config_text: configText }) }),
 

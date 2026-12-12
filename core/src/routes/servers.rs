@@ -40,6 +40,19 @@ pub struct ServerOut {
     pub php_version: Option<String>,
     /// "php-fpm" | "proxy" | null.
     pub backend_kind: Option<String>,
+    /// Document root baru yang menunggu restart (edit saat berjalan).
+    pub pending_document_root: Option<String>,
+    /// HTTPS lokal (proxy TLS core, sertifikat self-signed per server).
+    pub https_enabled: bool,
+    pub https_port: Option<i64>,
+    /// 'off' | 'running' | 'error'.
+    pub https_status: String,
+    pub https_error: Option<String>,
+    pub https_url_local: Option<String>,
+    pub https_url_lan: Option<String>,
+    pub https_cert_fingerprint: Option<String>,
+    pub https_cert_sans: Option<String>,
+    pub https_cert_created_at: Option<String>,
 }
 
 pub fn server_out(row: &sqlx::sqlite::SqliteRow) -> ServerOut {
@@ -74,24 +87,28 @@ pub fn server_out(row: &sqlx::sqlite::SqliteRow) -> ServerOut {
             true,
         )
         .ok()?;
-        let effective_proxy = row
-            .try_get::<Option<i64>, _>("proxy_port")
-            .ok()
-            .flatten()
-            .and_then(|p| u16::try_from(p).ok())
-            .or_else(|| {
-                row.try_get::<Option<i64>, _>("backend_port")
-                    .ok()
-                    .flatten()
-                    .and_then(|p| u16::try_from(p).ok())
-            });
+        let port_of = |col: &str| {
+            row.try_get::<Option<i64>, _>(col)
+                .ok()
+                .flatten()
+                .and_then(|p| u16::try_from(p).ok())
+        };
         crate::process::docroot_warning(
             &row.get::<String, _>("engine"),
             &std::path::PathBuf::from(project_path),
             &doc_root,
-            effective_proxy,
+            port_of("proxy_port"),
+            port_of("backend_port"),
         )
     });
+    let https_enabled: bool = row.try_get::<i64, _>("https_enabled").unwrap_or(0) != 0;
+    let https_port: Option<i64> = row.try_get("https_port").ok().flatten();
+    let https_url_local = https_port.map(|p| format!("https://127.0.0.1:{}", p));
+    let https_url_lan = if bind_lan {
+        https_port.and_then(|p| crate::network::lan_ip().map(|ip| format!("https://{}:{}", ip, p)))
+    } else {
+        None
+    };
     ServerOut {
         id: row.get("id"),
         project_id: row.get("project_id"),
@@ -132,6 +149,18 @@ pub fn server_out(row: &sqlx::sqlite::SqliteRow) -> ServerOut {
                     None
                 }
             }),
+        pending_document_root: row.try_get("pending_document_root").ok().flatten(),
+        https_enabled,
+        https_port,
+        https_status: row
+            .try_get::<String, _>("https_status")
+            .unwrap_or_else(|_| "off".to_string()),
+        https_error: row.try_get("https_error").ok().flatten(),
+        https_url_local,
+        https_url_lan,
+        https_cert_fingerprint: row.try_get("https_cert_fingerprint").ok().flatten(),
+        https_cert_sans: row.try_get("https_cert_sans").ok().flatten(),
+        https_cert_created_at: row.try_get("https_cert_created_at").ok().flatten(),
     }
 }
 
@@ -166,6 +195,9 @@ pub struct CreateServer {
     pub command: Option<String>,
     /// Pilihan versi PHP server; kosong = warisi proyek.
     pub php_version: Option<String>,
+    /// HTTPS lokal sejak dibuat (proxy TLS core, self-signed).
+    pub https_enabled: Option<bool>,
+    pub https_port: Option<i64>,
 }
 
 pub async fn create_server(
@@ -206,6 +238,15 @@ pub async fn create_server(
     }
     if !(1024..=65535).contains(&body.port) {
         return Err(ApiError::bad_request("Port harus antara 1024 dan 65535"));
+    }
+    let https_enabled = body.https_enabled.unwrap_or(false);
+    let https_port = if https_enabled {
+        Some(body.https_port.unwrap_or_else(|| crate::https::default_https_port(body.port)))
+    } else {
+        body.https_port
+    };
+    if let Some(hp) = https_port {
+        validate_https_port(&state, None, body.port, body.proxy_port, hp).await?;
     }
     let project_path: String = project.get("path");
     let default_docroot: String = project.get("document_root");
@@ -250,7 +291,7 @@ pub async fn create_server(
     let id = new_id();
     let now = now_iso();
     sqlx::query(
-        "INSERT INTO server_instances (id, project_id, engine, port, bind_lan, document_root, status, proxy_port, command, php_version, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,'stopped',?7,?8,?9,?10,?10)",
+        "INSERT INTO server_instances (id, project_id, engine, port, bind_lan, document_root, status, proxy_port, command, php_version, https_enabled, https_port, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,'stopped',?7,?8,?9,?10,?11,?12,?12)",
     )
     .bind(&id)
     .bind(&body.project_id)
@@ -261,10 +302,26 @@ pub async fn create_server(
     .bind(body.proxy_port)
     .bind(&body.command)
     .bind(&php_version)
+    .bind(if https_enabled { 1 } else { 0 })
+    .bind(https_port)
     .bind(&now)
     .execute(&state.pool)
     .await
     .map_err(db_err)?;
+    if https_enabled {
+        // Sertifikat dibuat sekarang agar fingerprint langsung tampil;
+        // kegagalan pembuatan dilaporkan apa adanya.
+        let lan_ip = crate::network::lan_ip();
+        match crate::https::ensure_cert(&state.config.data_dir, &id, lan_ip.as_deref()) {
+            Ok(info) => crate::https::store_cert_meta(&state.pool, &id, &info).await,
+            Err(e) => {
+                return Err(ApiError::internal(format!(
+                    "Server dibuat, tetapi sertifikat HTTPS gagal dibuat: {}",
+                    e
+                )))
+            }
+        }
+    }
     let row = get_server_row(&state.pool, &id).await?;
     Ok((StatusCode::CREATED, Json(serde_json::to_value(server_out(&row)).unwrap())))
 }
@@ -280,11 +337,14 @@ pub async fn delete_server(State(state): State<AppState>, Path(id): Path<String>
     if matches!(status.as_str(), "running" | "degraded" | "starting" | "stopping") {
         return Err(ApiError::conflict("Server harus dihentikan sebelum dihapus"));
     }
+    crate::https::stop_proxy(&state, &id).await;
     sqlx::query("DELETE FROM server_instances WHERE id=?1")
         .bind(&id)
         .execute(&state.pool)
         .await
         .map_err(db_err)?;
+    // Kunci privat sertifikat server ikut dihapus bersama servernya.
+    let _ = std::fs::remove_dir_all(crate::https::cert_dir(&state.config.data_dir, &id));
     Ok(Json(json!({"ok": true})))
 }
 
@@ -305,6 +365,12 @@ fn to_server_row(row: &sqlx::sqlite::SqliteRow) -> ServerRow {
         auto_restart_count: row.try_get("auto_restart_count").unwrap_or(0),
         php_version: row.try_get("php_version").ok().flatten(),
         project_php_version: row.try_get("project_php_version").ok().flatten(),
+        https_enabled: row.try_get::<i64, _>("https_enabled").unwrap_or(0) != 0,
+        https_port: row.try_get("https_port").ok().flatten(),
+        https_status: row
+            .try_get::<String, _>("https_status")
+            .unwrap_or_else(|_| "off".to_string()),
+        pending_document_root: row.try_get("pending_document_root").ok().flatten(),
     }
 }
 
@@ -529,4 +595,332 @@ pub async fn reload_server(
         .map_err(ApiError::bad_request)?;
     let row = get_server_row(&state.pool, &id).await?;
     Ok(Json(serde_json::to_value(server_out(&row)).unwrap()))
+}
+
+// ---------------------------------------------------------------------
+// v0.6.0: edit document root + HTTPS lokal per server
+// ---------------------------------------------------------------------
+
+/// Validasi port HTTPS: rentang, tidak sama dengan port HTTP/proxy
+/// server ini, bukan port management core, dan tidak dipakai server
+/// lain (port HTTP, HTTPS, proxy, atau backend kompositnya).
+async fn validate_https_port(
+    state: &AppState,
+    server_id: Option<&str>,
+    http_port: i64,
+    proxy_port: Option<i64>,
+    https_port: i64,
+) -> ApiResult<()> {
+    if !(1024..=65535).contains(&https_port) {
+        return Err(ApiError::bad_request("Port HTTPS harus antara 1024 dan 65535"));
+    }
+    if https_port == http_port {
+        return Err(ApiError::bad_request(
+            "Port HTTPS tidak boleh sama dengan port HTTP server",
+        ));
+    }
+    if proxy_port == Some(https_port) {
+        return Err(ApiError::bad_request(
+            "Port HTTPS tidak boleh sama dengan port backend reverse proxy",
+        ));
+    }
+    if https_port == state.config.port as i64 {
+        return Err(ApiError::bad_request(
+            "Port HTTPS tidak boleh sama dengan port management WebForge",
+        ));
+    }
+    let conflict: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM server_instances WHERE (?1 IS NULL OR id != ?1) \
+         AND (port=?2 OR https_port=?2 OR proxy_port=?2 OR backend_port=?2) LIMIT 1",
+    )
+    .bind(server_id)
+    .bind(https_port)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(db_err)?;
+    if conflict.is_some() {
+        return Err(ApiError::conflict(format!(
+            "Port HTTPS {} sudah dipakai server lain",
+            https_port
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct PutDocumentRootBody {
+    pub document_root: String,
+}
+
+/// Edit document root server yang sudah dibuat. Path harus folder yang
+/// ada di dalam proyek. Server berhenti: langsung berlaku. Server
+/// berjalan: disimpan sebagai pending dan berlaku pada start/restart
+/// berikutnya — server berjalan tidak berubah diam-diam.
+pub async fn put_document_root(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PutDocumentRootBody>,
+) -> ApiResult<Json<Value>> {
+    let row = get_server_row(&state.pool, &id).await?;
+    let project_path: String = row.try_get("project_path").unwrap_or_default();
+    let status: String = row.get("status");
+    let current: String = row.get("document_root");
+    let requested = body.document_root.trim().to_string();
+    let normalized = if requested.is_empty() {
+        ".".to_string()
+    } else {
+        requested.trim_end_matches('/').to_string()
+    };
+    let normalized = if normalized.is_empty() {
+        ".".to_string()
+    } else {
+        normalized
+    };
+    let resolved = crate::util::resolve_inside(
+        &std::path::PathBuf::from(&project_path),
+        &normalized,
+        true,
+    )
+    .map_err(|e| {
+        ApiError::bad_request(format!(
+            "Document root '{}' tidak valid: {} (folder harus ada di dalam proyek)",
+            normalized, e.message
+        ))
+    })?;
+    if !resolved.is_dir() {
+        return Err(ApiError::bad_request(format!(
+            "Document root '{}' bukan folder",
+            normalized
+        )));
+    }
+    let running = matches!(status.as_str(), "running" | "degraded" | "starting");
+    if running && normalized != current {
+        sqlx::query(
+            "UPDATE server_instances SET pending_document_root=?1, updated_at=?2 WHERE id=?3",
+        )
+        .bind(&normalized)
+        .bind(now_iso())
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(db_err)?;
+        crate::state::app_log(
+            &state.pool,
+            "server",
+            "info",
+            &format!(
+                "Document root baru '{}' disimpan; berlaku setelah server di-restart (server berjalan tetap memakai '{}')",
+                normalized, current
+            ),
+            Some(&id),
+        )
+        .await;
+    } else {
+        sqlx::query(
+            "UPDATE server_instances SET document_root=?1, pending_document_root=NULL, updated_at=?2 WHERE id=?3",
+        )
+        .bind(&normalized)
+        .bind(now_iso())
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(db_err)?;
+        crate::state::app_log(
+            &state.pool,
+            "server",
+            "info",
+            &format!("Document root server diubah ke '{}'", normalized),
+            Some(&id),
+        )
+        .await;
+    }
+    let row = get_server_row(&state.pool, &id).await?;
+    Ok(Json(serde_json::to_value(server_out(&row)).unwrap()))
+}
+
+#[derive(Deserialize)]
+pub struct PutHttpsBody {
+    pub enabled: bool,
+    pub https_port: Option<i64>,
+}
+
+/// Toggle HTTPS lokal per server. Sertifikat self-signed dibuat saat
+/// pertama diaktifkan. Bila server sedang berjalan, proxy TLS langsung
+/// dinyalakan/dimatikan/dipindah port sekarang juga; kegagalan bind
+/// dilaporkan apa adanya (https_status=error) tanpa menjatuhkan HTTP.
+pub async fn put_https(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PutHttpsBody>,
+) -> ApiResult<Json<Value>> {
+    let row = get_server_row(&state.pool, &id).await?;
+    let http_port: i64 = row.get("port");
+    let proxy_port: Option<i64> = row.try_get("proxy_port").ok().flatten();
+    let status: String = row.get("status");
+    let running = matches!(status.as_str(), "running" | "degraded");
+    let existing_port: Option<i64> = row.try_get("https_port").ok().flatten();
+    let https_port = if body.enabled {
+        let port = body
+            .https_port
+            .or(existing_port)
+            .unwrap_or_else(|| crate::https::default_https_port(http_port));
+        validate_https_port(&state, Some(&id), http_port, proxy_port, port).await?;
+        Some(port)
+    } else {
+        body.https_port.or(existing_port)
+    };
+    sqlx::query(
+        "UPDATE server_instances SET https_enabled=?1, https_port=?2, updated_at=?3 WHERE id=?4",
+    )
+    .bind(if body.enabled { 1 } else { 0 })
+    .bind(https_port)
+    .bind(now_iso())
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(db_err)?;
+    if body.enabled {
+        let lan_ip = crate::network::lan_ip();
+        let info = crate::https::ensure_cert(&state.config.data_dir, &id, lan_ip.as_deref())
+            .map_err(ApiError::internal)?;
+        crate::https::store_cert_meta(&state.pool, &id, &info).await;
+    }
+    if running {
+        // Terapkan sekarang: hentikan proxy lama lalu nyalakan sesuai
+        // pengaturan baru (atau tetap mati bila dinonaktifkan).
+        crate::https::stop_proxy(&state, &id).await;
+        if body.enabled {
+            let row = get_server_row(&state.pool, &id).await?;
+            let server = to_server_row(&row);
+            if let Err(msg) = crate::https::start_proxy(&state, &server).await {
+                return Err(ApiError::conflict(format!(
+                    "Pengaturan HTTPS tersimpan, tetapi proxy HTTPS gagal dimulai sekarang: {}. Server HTTP tetap berjalan",
+                    msg
+                )));
+            }
+        }
+    } else if !body.enabled {
+        crate::https::stop_proxy(&state, &id).await;
+    }
+    crate::state::app_log(
+        &state.pool,
+        "server",
+        "info",
+        &if body.enabled {
+            format!(
+                "HTTPS lokal diaktifkan di port {}",
+                https_port.unwrap_or_default()
+            )
+        } else {
+            "HTTPS lokal dinonaktifkan".to_string()
+        },
+        Some(&id),
+    )
+    .await;
+    let row = get_server_row(&state.pool, &id).await?;
+    Ok(Json(serde_json::to_value(server_out(&row)).unwrap()))
+}
+
+/// Buat ulang sertifikat self-signed (kunci + fingerprint baru, SAN IP
+/// LAN terkini). Proxy yang berjalan di-restart dengan sertifikat baru.
+pub async fn regenerate_https_cert(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let row = get_server_row(&state.pool, &id).await?;
+    let status: String = row.get("status");
+    let running = matches!(status.as_str(), "running" | "degraded");
+    let https_enabled: bool = row.try_get::<i64, _>("https_enabled").unwrap_or(0) != 0;
+    let lan_ip = crate::network::lan_ip();
+    let info = crate::https::regenerate_cert(&state.config.data_dir, &id, lan_ip.as_deref())
+        .map_err(ApiError::internal)?;
+    crate::https::store_cert_meta(&state.pool, &id, &info).await;
+    crate::state::app_log(
+        &state.pool,
+        "server",
+        "info",
+        &format!(
+            "Sertifikat HTTPS dibuat ulang. Fingerprint baru: {} (perangkat lain harus memasang ulang sertifikat publiknya)",
+            info.fingerprint
+        ),
+        Some(&id),
+    )
+    .await;
+    if running && https_enabled {
+        crate::https::stop_proxy(&state, &id).await;
+        let row = get_server_row(&state.pool, &id).await?;
+        let server = to_server_row(&row);
+        if let Err(msg) = crate::https::start_proxy(&state, &server).await {
+            return Err(ApiError::conflict(format!(
+                "Sertifikat baru dibuat, tetapi proxy HTTPS gagal di-restart: {}",
+                msg
+            )));
+        }
+    }
+    let row = get_server_row(&state.pool, &id).await?;
+    Ok(Json(serde_json::to_value(server_out(&row)).unwrap()))
+}
+
+fn cert_filename(project_name: &str, server_id: &str) -> String {
+    let slug = crate::util::slugify(project_name);
+    let short: String = server_id.chars().take(8).collect();
+    format!("webforge-https-{}-{}.crt", slug, short)
+}
+
+/// Unduh sertifikat publik (.crt PEM) untuk dipasang manual di
+/// perangkat lain. Kunci privat tidak pernah diekspor.
+pub async fn get_https_cert(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let row = get_server_row(&state.pool, &id).await?;
+    let project_name: String = row.try_get("project_name").unwrap_or_default();
+    let info = crate::https::load_cert_info(&state.config.data_dir, &id).ok_or_else(|| {
+        ApiError::not_found(
+            "Sertifikat HTTPS belum dibuat; aktifkan HTTPS pada server ini terlebih dahulu",
+        )
+    })?;
+    let filename = cert_filename(&project_name, &id);
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/x-x509-ca-cert".to_string()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+        ],
+        info.cert_pem,
+    )
+        .into_response())
+}
+
+/// Ekspor sertifikat publik ke folder exports workspace dan kembalikan
+/// PEM-nya agar UI dapat menampilkannya untuk disalin/diunduh. Hanya
+/// sertifikat publik; kunci privat tetap di data dir aplikasi.
+pub async fn export_https_cert(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let row = get_server_row(&state.pool, &id).await?;
+    let project_name: String = row.try_get("project_name").unwrap_or_default();
+    let info = crate::https::load_cert_info(&state.config.data_dir, &id).ok_or_else(|| {
+        ApiError::not_found(
+            "Sertifikat HTTPS belum dibuat; aktifkan HTTPS pada server ini terlebih dahulu",
+        )
+    })?;
+    let filename = cert_filename(&project_name, &id);
+    let exports = state.config.workspace_dir.join("exports");
+    std::fs::create_dir_all(&exports)
+        .map_err(|e| ApiError::internal(format!("Gagal membuat folder exports: {}", e)))?;
+    let path = exports.join(&filename);
+    std::fs::write(&path, &info.cert_pem)
+        .map_err(|e| ApiError::internal(format!("Gagal menulis sertifikat ekspor: {}", e)))?;
+    Ok(Json(json!({
+        "filename": filename,
+        "path": path.to_string_lossy(),
+        "pem": info.cert_pem,
+        "fingerprint": info.fingerprint,
+        "sans": info.sans,
+    })))
 }

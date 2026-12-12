@@ -23,6 +23,10 @@ pub async fn init_pool(config: &Config) -> Result<SqlitePool, Box<dyn std::error
     .execute(&pool)
     .await?;
     sqlx::query("DELETE FROM port_allocations").execute(&pool).await?;
+    // Proxy HTTPS ikut mati bersama core sebelumnya.
+    sqlx::query("UPDATE server_instances SET https_status='off', https_error=NULL WHERE https_status != 'off'")
+        .execute(&pool)
+        .await?;
     sqlx::query("UPDATE server_processes SET ended_at=?1 WHERE ended_at IS NULL")
         .bind(crate::util::now_iso())
         .execute(&pool)

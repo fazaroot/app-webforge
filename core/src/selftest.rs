@@ -34,9 +34,9 @@ pub struct SelfTestResult {
 }
 
 /// Urutan engine self-test (id runtime yang sama dengan /api/runtimes).
-pub const SELFTEST_ENGINES: [&str; 10] = [
-    "static", "php", "caddy", "nginx", "apache", "apache-php", "python", "node", "postgresql",
-    "mariadb",
+pub const SELFTEST_ENGINES: [&str; 11] = [
+    "static", "php", "caddy", "nginx", "apache", "apache-php", "python", "node", "https",
+    "postgresql", "mariadb",
 ];
 
 fn ok_result(engine: &str, duration_ms: u64, detail: String) -> SelfTestResult {
@@ -266,7 +266,7 @@ async fn http_get(host: &str, port: u16) -> Option<String> {
 fn engine_timeout(engine: &str) -> Duration {
     match engine {
         "python" | "node" => Duration::from_secs(30),
-        "php" | "caddy" | "nginx" | "apache" | "apache-php" => Duration::from_secs(15),
+        "php" | "caddy" | "nginx" | "apache" | "apache-php" | "https" => Duration::from_secs(15),
         _ => Duration::from_secs(10),
     }
 }
@@ -1086,6 +1086,149 @@ fn host_mariadb_binary_share() -> Result<(PathBuf, PathBuf), String> {
     Err("Share MariaDB (mysql_system_tables.sql) tidak ditemukan untuk self-test".to_string())
 }
 
+/// Self-test HTTPS lokal: backend static HTTP nyata di loopback,
+/// proxy TLS core (rustls) di depannya dengan sertifikat self-signed
+/// yang dibuat khusus self-test, lalu GET https://127.0.0.1 (dan IP
+/// LAN bila terdeteksi) dengan verifikasi sertifikat terhadap
+/// sertifikat yang dibuat itu + marker di respons. Fingerprint yang
+/// dihitung dari DER harus sama dengan metadata sertifikat.
+async fn run_https_selftest(
+    state: &AppState,
+    paths: &EnginePaths,
+    marker: &str,
+) -> EngineOutcome {
+    let _ = state;
+    // Backend HTTP static ephemeral (marker sudah ditulis pemanggil).
+    let backend = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {
+        Ok(l) => l,
+        Err(e) => return EngineOutcome::err(format!("Gagal bind backend self-test HTTPS: {}", e)),
+    };
+    let backend_port = match backend.local_addr() {
+        Ok(a) => a.port(),
+        Err(e) => return EngineOutcome::err(e.to_string()),
+    };
+    let app = crate::static_app(paths.dir.clone());
+    let backend_task = tokio::spawn(std::future::IntoFuture::into_future(axum::serve(backend, app)));
+
+    // IP LAN hanya diuji bila benar-benar alamat antarmuka lokal;
+    // IP hasil tebakan rute (mis. VPN/proxy) bukan jalur LAN perangkat
+    // dan kegagalannya tidak boleh dilaporkan sebagai kegagalan HTTPS.
+    let lan_ip = crate::network::lan_ip().filter(|ip| {
+        crate::network::interfaces().iter().any(|iface| &iface.ip == ip)
+    });
+    let info = match crate::https::ensure_cert(&paths.base, "selftest-https", lan_ip.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            backend_task.abort();
+            return EngineOutcome::err(format!("Gagal membuat sertifikat self-test HTTPS: {}", e));
+        }
+    };
+    if crate::https::fingerprint_of(&info.cert_der) != info.fingerprint {
+        backend_task.abort();
+        return EngineOutcome::err(
+            "Fingerprint sertifikat self-test tidak cocok dengan DER-nya".to_string(),
+        );
+    }
+    // Proxy TLS bind 0.0.0.0 ephemeral agar jalur loopback dan LAN
+    // diuji pada listener yang sama.
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", 0)).await {
+        Ok(l) => l,
+        Err(e) => {
+            backend_task.abort();
+            return EngineOutcome::err(format!("Gagal bind proxy HTTPS self-test: {}", e));
+        }
+    };
+    let https_port = match listener.local_addr() {
+        Ok(a) => a.port(),
+        Err(e) => {
+            backend_task.abort();
+            return EngineOutcome::err(e.to_string());
+        }
+    };
+    let config = match crate::https::selftest_server_config(&paths.base, "selftest-https") {
+        Ok(c) => c,
+        Err(e) => {
+            backend_task.abort();
+            return EngineOutcome::err(e);
+        }
+    };
+    let proxy_task = tokio::spawn(crate::https::run_proxy_listener(listener, config, backend_port));
+
+    let deadline = tokio::time::Instant::now() + engine_timeout("https");
+    let mut loopback_detail: Option<String> = None;
+    let mut last_err = String::new();
+    while tokio::time::Instant::now() < deadline {
+        match crate::https::https_get("127.0.0.1", https_port, &info.cert_der, "localhost").await {
+            Ok(body) if body.contains(marker) => {
+                loopback_detail = Some(format!(
+                    "Marker terverifikasi via HTTPS GET https://127.0.0.1:{} (TLS terverifikasi terhadap sertifikat self-signed self-test, fingerprint {})",
+                    https_port, info.fingerprint
+                ));
+                break;
+            }
+            Ok(_) => last_err = "Respons HTTPS tidak berisi marker".to_string(),
+            Err(e) => last_err = e,
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let detail = match loopback_detail {
+        Some(d) => d,
+        None => {
+            proxy_task.abort();
+            backend_task.abort();
+            return EngineOutcome::err(format!(
+                "Self-test HTTPS loopback gagal dalam {} detik: {}",
+                engine_timeout("https").as_secs(),
+                last_err
+            ));
+        }
+    };
+    // Jalur LAN: verifikasi SAN IP LAN pada sertifikat yang sama.
+    let outcome = match lan_ip {
+        None => EngineOutcome {
+            detail,
+            error: None,
+            lan_ok: None,
+            lan_detail: Some(
+                "IP LAN perangkat tidak terdeteksi sebagai antarmuka lokal; jalur HTTPS LAN tidak diuji"
+                    .to_string(),
+            ),
+            lan_error: None,
+        },
+        Some(ip) => {
+            match crate::https::https_get(&ip, https_port, &info.cert_der, &ip).await {
+                Ok(body) if body.contains(marker) => EngineOutcome {
+                    detail,
+                    error: None,
+                    lan_ok: Some(true),
+                    lan_detail: Some(format!(
+                        "Marker terverifikasi via HTTPS GET https://{}:{} (SAN IP LAN terverifikasi)",
+                        ip, https_port
+                    )),
+                    lan_error: None,
+                },
+                Ok(_) => EngineOutcome {
+                    detail,
+                    error: Some("Jalur HTTPS LAN gagal: respons tidak berisi marker".to_string()),
+                    lan_ok: Some(false),
+                    lan_detail: None,
+                    lan_error: Some("Respons HTTPS LAN tidak berisi marker".to_string()),
+                },
+                Err(e) => EngineOutcome {
+                    detail,
+                    error: Some(format!("Jalur HTTPS LAN gagal: {}", e)),
+                    lan_ok: Some(false),
+                    lan_detail: None,
+                    lan_error: Some(e),
+                },
+            }
+        }
+    };
+    proxy_task.abort();
+    backend_task.abort();
+    outcome
+}
+
 async fn run_http_with_lan(
     state: &AppState,
     engine: &str,
@@ -1178,6 +1321,7 @@ pub async fn run_self_test(state: &AppState, engines: Option<Vec<String>>) -> Ve
                                 Ok(detail) => EngineOutcome::ok(detail),
                                 Err(error) => EngineOutcome::err(error),
                             },
+                            "https" => run_https_selftest(state, &paths, &marker).await,
                             _ => run_http_with_lan(state, engine, &paths, &marker).await,
                         };
                         let _ = std::fs::remove_dir_all(&dir);
@@ -1307,7 +1451,8 @@ mod tests {
 
     #[test]
     fn engines_order_complete() {
-        assert_eq!(SELFTEST_ENGINES.len(), 10);
+        assert_eq!(SELFTEST_ENGINES.len(), 11);
+        assert!(SELFTEST_ENGINES.contains(&"https"));
         assert_eq!(SELFTEST_ENGINES[0], "static");
         assert!(SELFTEST_ENGINES.contains(&"postgresql"));
         assert!(SELFTEST_ENGINES.contains(&"mariadb"));

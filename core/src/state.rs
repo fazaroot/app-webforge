@@ -81,6 +81,8 @@ pub struct AppState {
     pub health_restarting: Arc<Mutex<HashSet<String>>>,
     /// Handle server SFTP (status, start/stop, koneksi aktif).
     pub sftp: Arc<crate::sftp::SftpHandle>,
+    /// Task proxy HTTPS (TLS) per server; di-abort saat server stop.
+    pub https_proxies: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
 }
 
 impl AppState {

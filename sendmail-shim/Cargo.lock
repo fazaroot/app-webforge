@@ -514,7 +514,7 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "webforge-sendmail-shim"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "lettre",
  "serde",

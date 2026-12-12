@@ -352,7 +352,7 @@ export function Settings() {
 
       <Card title="Tentang">
         <div className="text-sm space-y-1">
-          <p><strong>WebForge Mobile</strong> v0.5.1</p>
+          <p><strong>WebForge Mobile</strong> v0.6.0</p>
           <p>Brand: <strong>Faza X TCP</strong></p>
           <p className="text-slate-700 dark:text-slate-300">Lingkungan server web dan pengembangan lokal di Android: server, runtime, database, terminal, dan file manager berjalan nyata di perangkat ini.</p>
         </div>

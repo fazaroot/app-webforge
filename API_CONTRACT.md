@@ -118,3 +118,11 @@ Tidak ada mock data di jalur produksi, tidak ada tombol mati, status running han
 - GET/PUT /api/mail/settings {configured,host,port,security:"none"|"starttls"|"tls",username,from,has_password} (PUT: password write-only opsional + clear_password); POST /api/mail/test {to} -> {ok,error,output,duration_ms}.
 - GET /api/sftp/status {running,bind_lan,port,username,host_key_fingerprint,root,started_at,last_error,connections:[{id,username,remote,connected_at,last_activity}]}; PUT /api/sftp/settings {username,password?,port,bind_lan}; POST /api/sftp/start|stop; POST /api/sftp/reset-password -> {password}.
 - Apache+PHP berjalan via PHP-FPM (mod_proxy_fcgi); Nginx/Caddy PHP tanpa proxy eksplisit memakai PHP-FPM internal (`backend_kind: "php-fpm"`).
+
+## Addendum v0.6.0 (HTTPS lokal, edit document root)
+
+- ServerOut tambahan: `pending_document_root` (string|null), `https_enabled` (bool), `https_port` (number|null), `https_status` ("off"|"running"|"error"), `https_error` (string|null), `https_url_local`/`https_url_lan` (string|null), `https_cert_fingerprint`/`https_cert_sans`/`https_cert_created_at` (string|null). CreateServer menerima `https_enabled?` + `https_port?` (default port HTTP + 443).
+- PUT /api/servers/:id/document-root {document_root} -> ServerOut. Folder harus ada di dalam proyek; server berjalan -> tersimpan `pending_document_root` dan berlaku pada start/restart berikutnya, server berhenti -> langsung berlaku.
+- PUT /api/servers/:id/https {enabled, https_port?} -> ServerOut. Proxy TLS rustls di core di depan backend HTTP server (semua engine, tanpa mod_ssl); sertifikat CA lokal self-signed + leaf SAN localhost/127.0.0.1/::1/IP LAN dibuat saat pertama aktif. Server berjalan: diterapkan sekarang; kegagalan bind -> 409 dengan pesan apa adanya dan `https_status:"error"`, HTTP tetap jalan.
+- GET /api/servers/:id/https/cert -> sertifikat publik CA (.crt PEM, attachment). POST /api/servers/:id/https/export-cert -> {filename,path,pem,fingerprint,sans} (ditulis ke workspace/exports). POST /api/servers/:id/https/regenerate-cert -> ServerOut (kunci+fingerprint baru, SAN IP LAN terkini). Kunci privat tidak pernah diekspor.
+- Self-test Uji Semua Engine menambah entri `https` (backend static + proxy TLS, GET HTTPS terverifikasi terhadap sertifikat self-test, marker diperiksa).

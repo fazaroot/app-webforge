@@ -26,6 +26,14 @@ pub struct ServerRow {
     pub php_version: Option<String>,
     /// Pilihan versi PHP proyek induk (None = aturan default).
     pub project_php_version: Option<String>,
+    /// HTTPS lokal aktif (proxy TLS core di depan backend HTTP ini).
+    pub https_enabled: bool,
+    pub https_port: Option<i64>,
+    /// 'off' | 'running' | 'error' — status proxy HTTPS nyata terakhir.
+    pub https_status: String,
+    /// Document root baru yang menunggu start/restart berikutnya
+    /// (diatur saat server berjalan; tidak mengubah server berjalan).
+    pub pending_document_root: Option<String>,
 }
 
 impl ServerRow {
@@ -381,10 +389,32 @@ pub(crate) fn docroot_warning(
     engine: &str,
     project_path: &std::path::Path,
     doc_root: &std::path::Path,
-    effective_proxy_port: Option<u16>,
+    generic_proxy_port: Option<u16>,
+    fpm_backend_port: Option<u16>,
 ) -> Option<String> {
-    if effective_proxy_port.is_some() {
+    // Proxy generik: backend HTTP yang menangani /, docroot tidak relevan.
+    if generic_proxy_port.is_some() {
         return None;
+    }
+    // Komposit PHP-FPM tetap melayani file dari docroot, jadi docroot
+    // yang salah tetap harus diperingatkan walau backend FPM aktif.
+    if fpm_backend_port.is_some() {
+        if doc_root.join("index.php").is_file()
+            || doc_root.join("index.html").is_file()
+            || doc_root.join("index.htm").is_file()
+        {
+            return None;
+        }
+        if project_path.join("public").join("index.php").is_file() {
+            return Some(
+                "Document root tidak memiliki index.php, tetapi proyek memiliki public/index.php; atur document root server ke public agar file di luar public (config/database) tidak terekspos web"
+                    .to_string(),
+            );
+        }
+        return Some(
+            "Document root tidak memiliki index.php/index.html; request / dapat menghasilkan 403/404. Periksa document root proyek PHP"
+                .to_string(),
+        );
     }
     match engine {
         "python" | "node" => None,
@@ -1062,6 +1092,12 @@ async fn server_row_for_supervisor(
             auto_restart_count: row.try_get("auto_restart_count").unwrap_or(0),
             php_version: row.try_get("php_version").ok().flatten(),
             project_php_version: row.try_get("project_php_version").ok().flatten(),
+            https_enabled: row.try_get::<i64, _>("https_enabled").unwrap_or(0) != 0,
+            https_port: row.try_get("https_port").ok().flatten(),
+            https_status: row
+                .try_get::<String, _>("https_status")
+                .unwrap_or_else(|_| "off".to_string()),
+            pending_document_root: row.try_get("pending_document_root").ok().flatten(),
         },
         row.get("project_path"),
     ))
@@ -1223,17 +1259,14 @@ pub fn spawn_health_supervisor(state: AppState) {
                     true,
                 )
                 .unwrap_or_else(|_| PathBuf::from(&project_path));
-                let effective_proxy = server
-                    .proxy_port
-                    .and_then(|p| u16::try_from(p).ok())
-                    .or_else(|| server.backend_port.and_then(|p| u16::try_from(p).ok()));
                 let warning = probe_warning(
                     &probe,
                     docroot_warning(
                         &server.engine,
                         &PathBuf::from(&project_path),
                         &doc_root,
-                        effective_proxy,
+                        server.proxy_port.and_then(|p| u16::try_from(p).ok()),
+                        server.backend_port.and_then(|p| u16::try_from(p).ok()),
                     ),
                 );
                 let transition = next_health_transition(
@@ -1251,6 +1284,9 @@ pub fn spawn_health_supervisor(state: AppState) {
                 )
                 .await;
                 if probe.class().is_alive() {
+                    // Backend HTTP sehat; pastikan proxy HTTPS (bila
+                    // aktif) juga hidup — status HTTPS tidak mengarang.
+                    crate::https::ensure_proxy(&state, &server).await;
                     let streak = healthy_streaks.entry(server.id.clone()).or_insert(0);
                     *streak += 1;
                     if *streak >= 3 && server.auto_restart_count != 0 {
@@ -1604,7 +1640,7 @@ fn spawn_inprocess_supervisor(
                                 if status.as_deref() == Some("starting") {
                                     let warning = probe_warning(
                                         &probe,
-                                        docroot_warning("static", &project_path, &doc_root, None),
+                                        docroot_warning("static", &project_path, &doc_root, None, None),
                                     );
                                     set_running_with_probe(
                                         &state.pool,
@@ -1929,7 +1965,103 @@ pub async fn start_server(state: &AppState, server: &ServerRow, project_path: &s
     start_server_inner(state, server, project_path, true).await
 }
 
+/// Terapkan pending_document_root (edit docroot saat server berjalan)
+/// pada start ini. Folder yang sudah hilang menggagalkan start dengan
+/// pesan jujur dan pending dipertahankan agar pengguna memperbaikinya.
+async fn apply_pending_document_root(
+    state: &AppState,
+    server: &ServerRow,
+    project_path: &str,
+) -> Result<ServerRow, String> {
+    let mut effective = server.clone();
+    if let Some(pending) = server.pending_document_root.clone() {
+        let resolved = crate::util::resolve_inside(
+            &PathBuf::from(project_path),
+            &pending,
+            true,
+        )
+        .map_err(|e| {
+            format!(
+                "Document root baru '{}' tidak dapat dipakai: {}. Perbaiki document root server lalu start lagi",
+                pending, e.message
+            )
+        })?;
+        if !resolved.is_dir() {
+            return Err(format!(
+                "Document root baru '{}' bukan folder. Perbaiki document root server lalu start lagi",
+                pending
+            ));
+        }
+        let _ = sqlx::query(
+            "UPDATE server_instances SET document_root=?1, pending_document_root=NULL, updated_at=?2 WHERE id=?3",
+        )
+        .bind(&pending)
+        .bind(now_iso())
+        .bind(&server.id)
+        .execute(&state.pool)
+        .await;
+        app_log(
+            &state.pool,
+            "server",
+            "info",
+            &format!("Document root server diubah ke '{}'", pending),
+            Some(&server.id),
+        )
+        .await;
+        effective.document_root = pending;
+        effective.pending_document_root = None;
+    }
+    Ok(effective)
+}
+
 async fn start_server_inner(
+    state: &AppState,
+    server: &ServerRow,
+    project_path: &str,
+    reset_restart_budget: bool,
+) -> Result<(), String> {
+    // Edit docroot yang menunggu berlaku pada start ini, sebelum
+    // engine membaca document root.
+    let effective = match apply_pending_document_root(state, server, project_path).await {
+        Ok(v) => v,
+        Err(msg) => {
+            set_status(&state.pool, &server.id, "error", None, None, Some(&msg), false).await;
+            app_log(&state.pool, "server", "error", &msg, Some(&server.id)).await;
+            return Err(msg);
+        }
+    };
+    let server = &effective;
+    let result = start_engine(state, server, project_path, reset_restart_budget).await;
+    match &result {
+        Ok(()) => {
+            // Engine HTTP sehat; nyalakan proxy HTTPS bila aktif.
+            // Kegagalan HTTPS tidak menjatuhkan server HTTP, tetapi
+            // dicatat jujur di https_status/https_error + peringatan.
+            if server.https_enabled {
+                if let Err(msg) = crate::https::start_proxy(state, server).await {
+                    let warning = format!(
+                        "Server HTTP berjalan, tetapi HTTPS lokal gagal dimulai: {}",
+                        msg
+                    );
+                    let _ = sqlx::query(
+                        "UPDATE server_instances SET warning_message=?1, updated_at=?2 WHERE id=?3",
+                    )
+                    .bind(&warning)
+                    .bind(now_iso())
+                    .bind(&server.id)
+                    .execute(&state.pool)
+                    .await;
+                }
+            }
+        }
+        Err(_) => {
+            crate::https::stop_proxy(state, &server.id).await;
+        }
+    }
+    result
+}
+
+async fn start_engine(
     state: &AppState,
     server: &ServerRow,
     project_path: &str,
@@ -2659,17 +2791,14 @@ async fn finish_start(
     let timeout = engine_health_timeout(&server.engine);
     let probe = wait_server_healthy(server, timeout).await;
     if probe.class().is_alive() {
-        let effective_proxy = server
-            .proxy_port
-            .and_then(|p| u16::try_from(p).ok())
-            .or_else(|| server.backend_port.and_then(|p| u16::try_from(p).ok()));
         let warning = probe_warning(
             &probe,
             docroot_warning(
                 &server.engine,
                 &PathBuf::from(project_path),
                 doc_root,
-                effective_proxy,
+                server.proxy_port.and_then(|p| u16::try_from(p).ok()),
+                server.backend_port.and_then(|p| u16::try_from(p).ok()),
             ),
         );
         set_running_with_probe(
@@ -2805,6 +2934,7 @@ pub async fn test_lan_access(state: &AppState, server: &ServerRow) -> LanTestRes
 }
 
 async fn stop_process_internal(state: &AppState, server_id: &str) {
+    crate::https::stop_proxy(state, server_id).await;
     stop_log_tails(state, server_id).await;
     let handle = state.processes.lock().await.remove(server_id);
     match handle {
@@ -3061,18 +3191,30 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("index.php"), "<?php echo 'ok';").unwrap();
 
-        let warning = docroot_warning("nginx", &root, &root, None).unwrap();
+        let warning = docroot_warning("nginx", &root, &root, None, None).unwrap();
         assert!(warning.contains("index.php"));
         assert!(warning.contains("PHP-FPM"));
-        assert!(docroot_warning("nginx", &root, &root, Some(9000)).is_none());
+        // Proxy generik menangani /, docroot tidak relevan.
+        assert!(docroot_warning("nginx", &root, &root, Some(9000), None).is_none());
         // Apache+PHP kini didukung lewat FPM: tanpa backend aktif
         // peringatannya mengarahkan ke mode komposit, bukan penolakan.
-        let apache = docroot_warning("apache", &root, &root, None).unwrap();
+        let apache = docroot_warning("apache", &root, &root, None, None).unwrap();
         assert!(apache.contains("PHP-FPM"));
-        assert!(docroot_warning("apache", &root, &root, Some(19001)).is_none());
-        let statik = docroot_warning("static", &root, &root, None).unwrap();
+        // FPM aktif + index.php di docroot: sehat, tanpa peringatan.
+        assert!(docroot_warning("apache", &root, &root, None, Some(19001)).is_none());
+        let statik = docroot_warning("static", &root, &root, None, None).unwrap();
         assert!(statik.contains("tidak mengeksekusi PHP"));
-        assert!(docroot_warning("php", &root, &root, None).is_none());
+        assert!(docroot_warning("php", &root, &root, None, None).is_none());
+
+        // Komposit FPM dengan docroot root proyek padahal entry point di
+        // public/: harus diperingatkan (file di luar public terekspos),
+        // dan hilang begitu docroot diarahkan ke public.
+        let hub = root.join("hub");
+        std::fs::create_dir_all(hub.join("public")).unwrap();
+        std::fs::write(hub.join("public").join("index.php"), "<?php").unwrap();
+        let w = docroot_warning("nginx", &hub, &hub, None, Some(19002)).unwrap();
+        assert!(w.contains("public"), "peringatan: {w}");
+        assert!(docroot_warning("nginx", &hub, &hub.join("public"), None, Some(19002)).is_none());
 
         std::fs::remove_dir_all(&root).ok();
     }

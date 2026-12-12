@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Play, RefreshCw, RotateCw, Square, Trash2, Wifi } from 'lucide-react';
+import { Download, Lock, Play, RefreshCw, RotateCw, Square, Trash2, Wifi } from 'lucide-react';
 import { api, getPowerStatus, isNativeWebForge, openBatterySettings, requestIgnoreBatteryOptimizations } from '../lib/api';
 import { formatDateTime, formatUptime } from '../lib/format';
 import { isPhpProject } from '../lib/php';
-import type { CreateServerBody, LanTestResult, PhpRuntimeInfo, PhpVersionInfo, Project, RuntimeInfo, ServerEngine, ServerInstance, ValidateConfigResult } from '../lib/types';
+import type { CreateServerBody, HttpsCertExport, LanTestResult, PhpRuntimeInfo, PhpVersionInfo, Project, RuntimeInfo, ServerEngine, ServerInstance, ValidateConfigResult } from '../lib/types';
 import { Card, EmptyBox, ErrorBox, SkeletonRows, StatusPill, btnGhost, btnPrimary, inputCls } from '../components/ui';
 import { RuntimePanel } from '../components/RuntimePanel';
 import { PhpManager } from '../components/PhpManager';
@@ -190,6 +190,169 @@ function ServerConfigPanel({ server, onError }: { server: ServerInstance; onErro
           )}
         </>
       ) : null}
+    </div>
+  );
+}
+
+/** Panel edit document root + HTTPS lokal untuk server yang sudah dibuat. */
+export function ServerSettingsPanel({ server, onError }: { server: ServerInstance; onError: (m: string) => void }) {
+  const qc = useQueryClient();
+  const running = server.status === 'running' || server.status === 'degraded';
+  const [docRoot, setDocRoot] = useState(server.pending_document_root ?? server.document_root);
+  const [httpsEnabled, setHttpsEnabled] = useState(!!server.https_enabled);
+  const [httpsPort, setHttpsPort] = useState(
+    server.https_port ? String(server.https_port) : String(server.port + 443 <= 65535 ? server.port + 443 : server.port - 443),
+  );
+  const [notice, setNotice] = useState('');
+  const [certExport, setCertExport] = useState<HttpsCertExport | null>(null);
+
+  useEffect(() => {
+    setDocRoot(server.pending_document_root ?? server.document_root);
+  }, [server.document_root, server.pending_document_root]);
+  useEffect(() => {
+    setHttpsEnabled(!!server.https_enabled);
+    if (server.https_port) setHttpsPort(String(server.https_port));
+  }, [server.https_enabled, server.https_port]);
+
+  const invalidate = () => { void qc.invalidateQueries({ queryKey: ['servers'] }); };
+  const saveDocRoot = useMutation({
+    mutationFn: () => api.putDocumentRoot(server.id, docRoot.trim() || '.'),
+    onSuccess: (updated) => {
+      onError('');
+      setNotice(updated.pending_document_root
+        ? `Document root baru '${updated.pending_document_root}' tersimpan dan berlaku setelah server di-restart. Server yang berjalan tetap memakai '${updated.document_root}'.`
+        : `Document root diubah ke '${updated.document_root}'.`);
+      invalidate();
+    },
+    onError: (e) => onError(errMsg(e)),
+  });
+  const httpsPortNum = Number(httpsPort);
+  const httpsPortValid = Number.isInteger(httpsPortNum) && httpsPortNum >= 1024 && httpsPortNum <= 65535 && httpsPortNum !== server.port;
+  const saveHttps = useMutation({
+    mutationFn: () => api.putHttps(server.id, httpsEnabled, httpsEnabled ? httpsPortNum : null),
+    onSuccess: (updated) => {
+      onError('');
+      setNotice(updated.https_enabled
+        ? running
+          ? `HTTPS lokal aktif sekarang di port ${updated.https_port}. Buka ${updated.https_url_lan ?? updated.https_url_local ?? ''} — browser menampilkan peringatan sertifikat self-signed sampai sertifikat CA lokal dipasang/dipercaya manual.`
+          : `HTTPS lokal diaktifkan di port ${updated.https_port} dan menyala saat server di-start.`
+        : 'HTTPS lokal dinonaktifkan.');
+      invalidate();
+    },
+    onError: (e) => { onError(errMsg(e)); invalidate(); },
+  });
+  const regen = useMutation({
+    mutationFn: () => api.regenerateHttpsCert(server.id),
+    onSuccess: () => {
+      onError('');
+      setCertExport(null);
+      setNotice('Sertifikat HTTPS dibuat ulang dengan fingerprint baru. Perangkat lain harus memasang ulang sertifikat publiknya.');
+      invalidate();
+    },
+    onError: (e) => onError(errMsg(e)),
+  });
+  const exportCert = useMutation({
+    mutationFn: () => api.exportHttpsCert(server.id),
+    onSuccess: (result) => {
+      onError('');
+      setCertExport(result);
+      // Coba unduh sebagai file .crt; bila WebView tidak mendukung
+      // unduhan blob, PEM di bawah tetap dapat disalin manual.
+      try {
+        const blob = new Blob([result.pem], { type: 'application/x-x509-ca-cert' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = result.filename;
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch { /* PEM tetap ditampilkan untuk disalin */ }
+    },
+    onError: (e) => onError(errMsg(e)),
+  });
+
+  return (
+    <div className="mt-3 rounded-lg border border-slate-200 dark:border-slate-700 p-3 space-y-3">
+      <p className="font-medium text-sm">Document root &amp; HTTPS lokal</p>
+      {notice && <div className="rounded-lg bg-success/10 border border-success/40 text-sm px-3 py-2">{notice}</div>}
+      <div className="space-y-2">
+        <label className="block text-sm">
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Document root (relatif terhadap proyek, mis. public; . untuk root proyek)</span>
+          <input aria-label="Document root server" className={inputCls} value={docRoot} onChange={(e) => setDocRoot(e.target.value)} placeholder="public" />
+        </label>
+        <p className="text-xs text-slate-600 dark:text-slate-400">
+          Sekarang: <span className="font-mono">{server.document_root}</span>
+          {server.pending_document_root && <> · menunggu restart: <span className="font-mono">{server.pending_document_root}</span></>}
+          {running
+            ? ' Server sedang berjalan: perubahan tersimpan sebagai pending dan baru berlaku setelah Restart; server berjalan tidak berubah diam-diam.'
+            : ' Server berhenti: perubahan langsung berlaku pada Start berikutnya.'}
+        </p>
+        <button type="button" className={btnPrimary} disabled={saveDocRoot.isPending} onClick={() => saveDocRoot.mutate()}>
+          {saveDocRoot.isPending ? 'Menyimpan…' : 'Simpan document root'}
+        </button>
+      </div>
+      <div className="space-y-2 border-t border-slate-200 dark:border-slate-700 pt-3">
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5" checked={httpsEnabled} onChange={(e) => setHttpsEnabled(e.target.checked)} />
+          <span><Lock size={14} className="inline" /> Aktifkan HTTPS lokal (proxy TLS di core, sertifikat self-signed)</span>
+        </label>
+        {httpsEnabled && (
+          <label className="block text-sm">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Port HTTPS</span>
+            <input aria-label="Port HTTPS" className={inputCls} inputMode="numeric" value={httpsPort} onChange={(e) => setHttpsPort(e.target.value)} />
+          </label>
+        )}
+        {httpsEnabled && !httpsPortValid && (
+          <p className="text-xs text-danger">Port HTTPS harus bilangan 1024–65535 dan tidak sama dengan port HTTP ({server.port}).</p>
+        )}
+        <p className="text-xs text-slate-600 dark:text-slate-400">
+          HTTPS bekerja untuk semua engine: core mengakhiri TLS lalu meneruskan ke backend HTTP server ini.
+          {server.bind_lan
+            ? ' Akses LAN server ini terbuka, jadi HTTPS juga dapat dibuka dari perangkat lain di Wi-Fi yang sama.'
+            : ' Akses LAN server ini tertutup, jadi HTTPS hanya dapat dibuka dari perangkat ini (127.0.0.1). Aktifkan "Buka akses LAN" saat membuat server bila ingin dibuka lewat IP LAN.'}
+          {running ? ' Perubahan HTTPS diterapkan sekarang juga.' : ' HTTPS menyala saat server di-start.'}
+        </p>
+        <button type="button" className={btnPrimary} disabled={saveHttps.isPending || (httpsEnabled && !httpsPortValid)} onClick={() => saveHttps.mutate()}>
+          {saveHttps.isPending ? 'Menerapkan…' : 'Terapkan HTTPS'}
+        </button>
+        {server.https_enabled && (
+          <div className="text-xs space-y-1">
+            <p>Status HTTPS: <span className="font-medium">{server.https_status === 'running' ? 'berjalan' : server.https_status === 'error' ? 'gagal' : 'mati (server berhenti)'}</span>
+              {server.https_port ? <> · port {server.https_port}</> : null}</p>
+            {server.https_url_local && <p>Lokal: <span className="break-all font-mono">{server.https_url_local}</span></p>}
+            <p>LAN: {server.https_url_lan ? <span className="break-all font-mono">{server.https_url_lan}</span> : server.bind_lan ? 'IP LAN tidak terdeteksi' : 'tidak dibuka (bind LAN nonaktif)'}</p>
+            {server.https_error && <p className="text-danger break-all">Error HTTPS: {server.https_error}</p>}
+            {server.https_cert_fingerprint && (
+              <p>Fingerprint sertifikat CA lokal (SHA-256): <span className="break-all font-mono">{server.https_cert_fingerprint}</span></p>
+            )}
+            {server.https_cert_sans && <p>Nama/IP pada sertifikat (SAN): <span className="break-all font-mono">{server.https_cert_sans}</span></p>}
+            <div className="rounded-lg bg-warning/10 border border-warning/40 px-3 py-2" role="alert">
+              Sertifikat ini self-signed (CA lokal buatan aplikasi, bukan CA publik). Browser akan menampilkan
+              peringatan keamanan sampai sertifikat publiknya dipasang dan dipercaya manual di perangkat yang membuka.
+              Kunci privat tidak pernah diekspor.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={btnGhost} disabled={exportCert.isPending} onClick={() => exportCert.mutate()}>
+                <Download size={14} /> {exportCert.isPending ? 'Mengekspor…' : 'Unduh/ekspor sertifikat publik (.crt)'}
+              </button>
+              <button type="button" className={btnGhost} disabled={regen.isPending}
+                onClick={() => { if (window.confirm('Buat ulang sertifikat HTTPS? Fingerprint berubah dan perangkat lain harus memasang ulang sertifikat publiknya.')) regen.mutate(); }}>
+                <RefreshCw size={14} /> {regen.isPending ? 'Membuat ulang…' : 'Buat ulang sertifikat'}
+              </button>
+            </div>
+            <p className="text-slate-600 dark:text-slate-400">
+              Buat ulang sertifikat bila IP LAN perangkat berubah (SAN lama tidak lagi cocok).
+            </p>
+            {certExport && (
+              <div className="space-y-1">
+                <p>Sertifikat publik diekspor ke <span className="break-all font-mono">{certExport.path}</span> ({certExport.filename}).
+                  Bila unduhan tidak muncul di WebView, salin PEM berikut ke file .crt lalu pasang manual di perangkat lain:</p>
+                <textarea aria-label="Sertifikat publik PEM" className={`${inputCls} font-mono`} rows={6} readOnly value={certExport.pem} />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -381,6 +544,8 @@ export function Servers() {
   const [engine, setEngine] = useState<ServerEngine>('static');
   const [port, setPort] = useState('8080');
   const [bindLan, setBindLan] = useState(false);
+  const [httpsEnabled, setHttpsEnabled] = useState(false);
+  const [httpsPort, setHttpsPort] = useState('');
   const [docRoot, setDocRoot] = useState('');
   const [proxyPort, setProxyPort] = useState('');
   const [command, setCommand] = useState('');
@@ -388,6 +553,7 @@ export function Servers() {
   const [formError, setFormError] = useState('');
   const [logsFor, setLogsFor] = useState<string | null>(null);
   const [configFor, setConfigFor] = useState<string | null>(null);
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [lanResults, setLanResults] = useState<Record<string, LanTestResult>>({});
 
   const servers = useQuery({ queryKey: ['servers'], queryFn: api.servers, refetchInterval: 3000 });
@@ -453,6 +619,11 @@ export function Servers() {
       if (isWebServerEngine && proxyPort.trim()) body.proxy_port = proxyNum;
       if (isCommandEngine && command.trim()) body.command = command.trim();
       if (needsPhpVersion && phpVersion) body.php_version = phpVersion;
+      if (httpsEnabled) {
+        body.https_enabled = true;
+        const hp = Number(httpsPort);
+        if (httpsPort.trim() && Number.isInteger(hp)) body.https_port = hp;
+      }
       return api.createServer(body);
     },
     onSuccess: () => { setFormError(''); invalidate(); },
@@ -598,6 +769,22 @@ export function Servers() {
               Aktifkan hanya di jaringan tepercaya, dan matikan bila tidak diperlukan.
             </div>
           )}
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-0.5" checked={httpsEnabled} onChange={(e) => setHttpsEnabled(e.target.checked)} />
+            <span>Aktifkan HTTPS lokal (sertifikat self-signed, proxy TLS di core)</span>
+          </label>
+          {httpsEnabled && (
+            <>
+              <label className="block text-sm">
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Port HTTPS (kosong = port HTTP + 443)</span>
+                <input aria-label="Port HTTPS server baru" className={inputCls} inputMode="numeric" placeholder="mis. 8443" value={httpsPort} onChange={(e) => setHttpsPort(e.target.value)} />
+              </label>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Browser menampilkan peringatan sertifikat self-signed sampai sertifikat publiknya dipasang/dipercaya manual.
+                {bindLan ? ' HTTPS dapat dibuka lewat IP LAN.' : ' Tanpa akses LAN, HTTPS hanya dari perangkat ini (127.0.0.1).'}
+              </p>
+            </>
+          )}
           <button type="button" className={btnPrimary} disabled={!!createDisabledReason} onClick={() => create.mutate()}>
             {create.isPending ? 'Membuat…' : 'Buat server'}
           </button>
@@ -626,6 +813,18 @@ export function Servers() {
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">Lokal: <span className="break-all">{s.url_local}</span></p>
                   <p className="text-xs text-slate-600 dark:text-slate-400">LAN: {s.url_lan ?? (s.bind_lan ? 'IP LAN tidak terdeteksi' : 'tidak dibuka')}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Document root: <span className="font-mono">{s.document_root}</span>
+                    {s.pending_document_root && <> · pending setelah restart: <span className="font-mono">{s.pending_document_root}</span></>}
+                  </p>
+                  {s.https_enabled && (
+                    <p className="text-xs text-slate-700 dark:text-slate-300">
+                      HTTPS: {s.https_status === 'running' ? 'berjalan' : s.https_status === 'error' ? 'gagal' : 'mati'}
+                      {s.https_url_lan ? <> · <span className="break-all font-mono">{s.https_url_lan}</span></> : s.https_url_local ? <> · <span className="break-all font-mono">{s.https_url_local}</span></> : null}
+                      {' '}(self-signed)
+                    </p>
+                  )}
+                  {s.https_error && <p className="text-xs text-danger break-all">Error HTTPS: {s.https_error}</p>}
                   {s.php_version && <p className="text-xs text-slate-700 dark:text-slate-300">Versi PHP: {s.php_version}</p>}
                   {s.backend_kind && (
                     <p className="text-xs text-slate-700 dark:text-slate-300">
@@ -693,6 +892,9 @@ export function Servers() {
                         </button>
                       </>
                     )}
+                    <button type="button" className={btnGhost} onClick={() => setSettingsFor(settingsFor === s.id ? null : s.id)}>
+                      {settingsFor === s.id ? 'Tutup docroot & HTTPS' : 'Docroot & HTTPS'}
+                    </button>
                     {isWebServer && (
                       <button type="button" className={btnGhost} onClick={() => setConfigFor(configFor === s.id ? null : s.id)}>
                         {configFor === s.id ? 'Tutup konfigurasi' : 'Konfigurasi'}
@@ -707,6 +909,7 @@ export function Servers() {
                       <Trash2 size={14} /> Hapus
                     </button>
                   </div>
+                  {settingsFor === s.id && <ServerSettingsPanel server={s} onError={setFormError} />}
                   {configFor === s.id && isWebServer && <ServerConfigPanel server={s} onError={setFormError} />}
                   {logsFor === s.id && (
                     <div className="mt-2 rounded-lg bg-slate-50 dark:bg-darkbg p-2 max-h-48 overflow-auto">

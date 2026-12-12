@@ -1,6 +1,6 @@
 [package]
 name = "webforge-core"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 
 [lib]
@@ -30,6 +30,13 @@ futures-util = "0.3"
 # Dependensi SFTP (worker C, v0.5.0): server SFTP russh + hashing
 # password argon2. Disiapkan di sini agar Cargo.lock konsisten.
 russh = "0.54"
+# HTTPS lokal v0.6.0: terminasi TLS di core (rustls + ring, TANPA
+# aws-lc-rs agar cross-compile Android ringan) sebagai reverse proxy
+# di depan backend HTTP engine; sertifikat self-signed via rcgen.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = "0.26"
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
+sha2 = "0.10"
 russh-sftp = "2"
 argon2 = "0.5"
 
