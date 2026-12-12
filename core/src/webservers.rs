@@ -441,8 +441,8 @@ pub fn generate_httpd_config(input: &WebServerInput) -> Result<String, String> {
         "# Dihasilkan otomatis oleh WebForge Mobile — jangan edit manual.\n\
          # Modul dikompilasi statis ke binary (tanpa LoadModule): mime, dir,\n\
          # log_config, authz_core, authz_host, authn_core, authz_user, unixd,\n\
-         # setenvif, alias, rewrite, env, headers, reqtimeout, ssl,\n\
-         # socache_shmcb, watchdog, proxy, proxy_http, proxy_fcgi.\n\
+         # setenvif, alias, rewrite, env, headers, reqtimeout, proxy,\n\
+         # proxy_http, proxy_fcgi.\n\
          ServerRoot {server_root}\n\
          ServerName localhost\n\
          Listen {addr}\n\

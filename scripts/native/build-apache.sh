@@ -21,8 +21,8 @@
 #
 # Modul statis: mime, dir, log_config, authz_core, authz_host,
 # authn_core, authz_user, unixd, setenvif, alias, rewrite, env, headers,
-# reqtimeout, ssl, socache_shmcb, watchdog, proxy, proxy_fcgi,
-# proxy_http. MPM event, mod_so dimatikan (tidak ada modul
+# reqtimeout, proxy, proxy_fcgi, proxy_http. MPM event, mod_so
+# dimatikan (tidak ada modul
 # dinamis/LoadModule).
 #
 # Sejak v0.5.0 mod_proxy + mod_proxy_fcgi + mod_proxy_http dikompilasi
@@ -30,9 +30,16 @@
 # PHP lewat PHP-FPM (ProxyPass unix:<socket>|fcgi://...) dan reverse
 # proxy HTTP ke backend lokal. Verifikasi di akhir skrip memeriksa
 # simbol proxy_module, proxy_fcgi_module, dan proxy_http_module pada
-# binary sebelum strip. mod_ssl dikompilasi agar custom_config
-# pengguna bisa memakai HTTPS; config hasil generate core tetap HTTP
-# polos.
+# binary sebelum strip.
+#
+# Sejak v0.5.2 mod_ssl, mod_socache_shmcb, dan mod_watchdog TIDAK
+# dikompilasi: WebForge HTTP-only (HTTPS belum didukung) sehingga
+# ketiganya tidak pernah dipakai config hasil generate, dan init
+# ssl/socache (mutex + shared memory) adalah tersangka kegagalan
+# start diam Apache komposit di POCO M6 v0.5.1 (httpd tidak pernah
+# listen, tanpa stderr). Mengeluarkannya menghilangkan permukaan
+# init yang tidak terpakai itu; akar masalah pastinya menunggu
+# bukti error.log dari retest perangkat.
 #
 # Uji cross-compile: APR/httpd memakai autoconf. Uji yang menjalankan
 # program target diganti cache variables ac_cv_*/apr_cv_* di bawah
@@ -259,7 +266,7 @@ tar -xzf "$DL/httpd.tar.gz" -C "$SRC"
     --with-ssl="$PREFIX" \
     --with-expat="$PREFIX" \
     --with-mpm=event \
-    --enable-mods-static="mime dir log_config authz_core authz_host authn_core authz_user unixd setenvif alias rewrite env headers reqtimeout ssl socache_shmcb watchdog proxy proxy_fcgi proxy_http" \
+    --enable-mods-static="mime dir log_config authz_core authz_host authn_core authz_user unixd setenvif alias rewrite env headers reqtimeout proxy proxy_fcgi proxy_http" \
     --enable-mods-shared=none \
     --disable-htpasswd --disable-htdigest --disable-htdbm --disable-ext-filter \
     CC="$CC" CXX="$CXX" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \

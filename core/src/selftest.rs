@@ -34,8 +34,9 @@ pub struct SelfTestResult {
 }
 
 /// Urutan engine self-test (id runtime yang sama dengan /api/runtimes).
-pub const SELFTEST_ENGINES: [&str; 9] = [
-    "static", "php", "caddy", "nginx", "apache", "python", "node", "postgresql", "mariadb",
+pub const SELFTEST_ENGINES: [&str; 10] = [
+    "static", "php", "caddy", "nginx", "apache", "apache-php", "python", "node", "postgresql",
+    "mariadb",
 ];
 
 fn ok_result(engine: &str, duration_ms: u64, detail: String) -> SelfTestResult {
@@ -265,7 +266,7 @@ async fn http_get(host: &str, port: u16) -> Option<String> {
 fn engine_timeout(engine: &str) -> Duration {
     match engine {
         "python" | "node" => Duration::from_secs(30),
-        "php" | "caddy" | "nginx" | "apache" => Duration::from_secs(15),
+        "php" | "caddy" | "nginx" | "apache" | "apache-php" => Duration::from_secs(15),
         _ => Duration::from_secs(10),
     }
 }
@@ -453,6 +454,9 @@ async fn run_http_engine(
     probe_host: &str,
 ) -> Result<String, String> {
     let port = free_port()?;
+    if engine == "apache-php" {
+        return run_apache_php_selftest(state, paths, marker, bind_host, probe_host, port).await;
+    }
     if engine == "node" {
         // Node Android tidak punya binary PATH; ia berjalan lewat
         // NodeService, jadi tangani sebelum pencarian binary.
@@ -541,6 +545,145 @@ async fn run_http_engine(
             probe_host, port
         )
     })
+}
+
+/// Self-test komposit Apache+PHP-FPM: FPM nyata di port backend,
+/// httpd dengan `SetHandler proxy:fcgi`, `index.php` mengecho marker
+/// dan marker diverifikasi lewat HTTP. Kelas kegagalan ini (httpd
+/// komposit mati diam di POCO M6 v0.5.1) tidak tertangkap self-test
+/// Apache statis, jadi diuji terpisah; kegagalan menyertakan ekor
+/// error.log Apache dan fpm-error.log.
+async fn run_apache_php_selftest(
+    state: &AppState,
+    paths: &EnginePaths,
+    marker: &str,
+    bind_host: &str,
+    probe_host: &str,
+    port: u16,
+) -> Result<String, String> {
+    let httpd = crate::process::find_engine_binary(state, "apache")
+        .ok_or_else(|| "Binary Apache tidak ditemukan".to_string())?;
+    let fpm_binary = crate::php::find_fpm_binary(state.native_lib_dir.as_deref())
+        .ok_or_else(|| "Binary PHP-FPM tidak ditemukan".to_string())?;
+    std::fs::write(
+        paths.dir.join("index.php"),
+        format!("<?php echo '{}';", marker),
+    )
+    .map_err(|e| format!("Gagal menulis index.php self-test: {}", e))?;
+    let backend_port = free_port()?;
+    let settings = crate::php::load_php_settings(&state.pool).await;
+    crate::php::write_php_ini(&paths.base, &settings)
+        .map_err(|e| format!("Gagal menulis php.ini self-test komposit: {}", e))?;
+    let server_id = "selftest-apache-php";
+    let fpm_config = crate::php::write_fpm_config(&crate::php::FpmConfigInput {
+        data_dir: paths.base.clone(),
+        server_id: server_id.to_string(),
+        backend_port,
+        native_lib_dir: state.native_lib_dir.clone(),
+    })
+    .map_err(|e| format!("Gagal menulis php-fpm.conf self-test: {}", e))?;
+    let fpm_home = crate::php::fpm_home(&paths.base, server_id);
+    let fpm_launch = SelfTestLaunch {
+        program: fpm_binary,
+        args: crate::php::fpm_launch_args(&fpm_config),
+        cwd: paths.dir.clone(),
+        envs: crate::php::fpm_envs(&paths.base),
+    };
+    let mut fpm_child = spawn_selftest_child(state, &fpm_launch, &fpm_home)?;
+    // Kesiapan backend: TCP FPM menerima koneksi.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let fpm_ready = loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", backend_port)).await.is_ok() {
+            break true;
+        }
+        if let Ok(Some(_)) = fpm_child.child.try_wait() {
+            break false;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let apache_home = crate::webservers::server_home(&paths.base, server_id, "apache");
+    let diag = |msg: String| {
+        let sections = vec![
+            (
+                "Error log apache terakhir".to_string(),
+                crate::process::file_tail(&apache_home.join("logs").join("error.log"), 10),
+            ),
+            (
+                "Error log PHP-FPM terakhir".to_string(),
+                crate::process::file_tail(
+                    &crate::php::fpm_error_log_path(&paths.base, server_id),
+                    10,
+                ),
+            ),
+        ];
+        crate::process::append_failure_diagnostics(&msg, &sections, None)
+    };
+    if !fpm_ready {
+        let tail = tail_text(&fpm_child.output_tail).await;
+        let _ = fpm_child.child.kill().await;
+        let _ = fpm_child.child.wait().await;
+        return Err(diag(format!(
+            "Backend PHP-FPM self-test tidak siap di 127.0.0.1:{} dalam 10 detik. Output terakhir:\n{}",
+            backend_port, tail
+        )));
+    }
+    let input = crate::webservers::WebServerInput {
+        host: bind_host.to_string(),
+        port,
+        doc_root: paths.dir.clone(),
+        project_path: paths.dir.clone(),
+        data_dir: paths.base.clone(),
+        server_id: server_id.to_string(),
+        proxy_port: None,
+        php_fpm_port: Some(backend_port),
+        custom_config: None,
+    };
+    let result = async {
+        let config_path = crate::webservers::write_config(&input, "apache")
+            .map_err(|e| format!("Gagal menulis konfigurasi apache: {}", e))?;
+        let validate_args = crate::webservers::validate_args("apache", &config_path, &apache_home);
+        let (valid, output) = run_capture(
+            state,
+            &httpd,
+            &validate_args,
+            &apache_home,
+            &apache_home,
+            None,
+            Duration::from_secs(10),
+        )
+        .await?;
+        if !valid {
+            return Err(format!(
+                "Validasi konfigurasi apache komposit gagal: {}",
+                tail_of(&output, 1000)
+            ));
+        }
+        let launch = webserver_launch("apache", &httpd, &config_path, &apache_home);
+        let mut child = spawn_selftest_child(state, &launch, &apache_home)?;
+        let result = wait_marker(
+            probe_host,
+            port,
+            marker,
+            engine_timeout("apache-php"),
+            Some(&mut child),
+        )
+        .await;
+        let _ = child.child.kill().await;
+        let _ = child.child.wait().await;
+        result.map(|_| {
+            format!(
+                "Marker PHP terverifikasi via HTTP GET / (Apache+PHP-FPM) di {}:{}",
+                probe_host, port
+            )
+        })
+    }
+    .await;
+    let _ = fpm_child.child.kill().await;
+    let _ = fpm_child.child.wait().await;
+    result.map_err(diag)
 }
 
 async fn run_node_selftest(
@@ -1164,9 +1307,10 @@ mod tests {
 
     #[test]
     fn engines_order_complete() {
-        assert_eq!(SELFTEST_ENGINES.len(), 9);
+        assert_eq!(SELFTEST_ENGINES.len(), 10);
         assert_eq!(SELFTEST_ENGINES[0], "static");
         assert!(SELFTEST_ENGINES.contains(&"postgresql"));
         assert!(SELFTEST_ENGINES.contains(&"mariadb"));
+        assert!(SELFTEST_ENGINES.contains(&"apache-php"));
     }
 }

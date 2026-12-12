@@ -605,6 +605,104 @@ pub(crate) fn compose_health_error(timeout_secs: u64, tail: &[String]) -> String
     }
 }
 
+/// Teks status keluar proses: exit code, atau sinyal di Unix bila
+/// proses dibunuh sinyal (exit code None).
+pub(crate) fn exit_status_text(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("exit code {}", code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("dibunuh sinyal {}", signal);
+        }
+    }
+    "status keluar tidak diketahui".to_string()
+}
+
+/// Tempelkan bagian diagnostik kegagalan (ekor error log engine,
+/// status keluar proses) ke pesan error. Bagian kosong dilewati;
+/// bila tidak ada diagnostik sama sekali pesan dikembalikan apa
+/// adanya agar tidak mengarang penyebab.
+pub(crate) fn append_failure_diagnostics(
+    msg: &str,
+    sections: &[(String, Vec<String>)],
+    exit: Option<&str>,
+) -> String {
+    let mut out = msg.to_string();
+    if let Some(exit) = exit {
+        out.push_str(&format!(" Status proses: {}.", exit));
+    }
+    for (label, lines) in sections {
+        let lines: Vec<&String> = lines.iter().rev().take(10).rev().collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let joined: Vec<&str> = lines.iter().map(|l| l.as_str()).collect();
+        out.push_str(&format!("\n{}:\n{}", label, joined.join("\n")));
+    }
+    out
+}
+
+/// Kumpulkan diagnostik kegagalan start/health satu server: ekor
+/// error log file engine (Apache/Nginx `logs/error.log`, PHP-FPM
+/// `fpm-error.log` untuk komposit) dan status keluar proses
+/// frontend/backend bila sudah keluar. Apache/Nginx menulis error
+/// init ke file log, bukan stderr, jadi tanpa ini kegagalan start
+/// terlihat "diam" tanpa penyebab (temuan POCO M6 v0.5.1).
+async fn failure_diagnostics(
+    state: &AppState,
+    server: &ServerRow,
+) -> (Vec<(String, Vec<String>)>, Option<String>) {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    if matches!(server.engine.as_str(), "apache" | "nginx") {
+        let home = crate::webservers::server_home(&state.config.data_dir, &server.id, &server.engine);
+        let tail = file_tail(&home.join("logs").join("error.log"), 10);
+        if !tail.is_empty() {
+            sections.push((format!("Error log {} terakhir", server.engine), tail));
+        }
+    }
+    let fpm_tail = file_tail(
+        &php::fpm_error_log_path(&state.config.data_dir, &server.id),
+        10,
+    );
+    if !fpm_tail.is_empty() {
+        sections.push(("Error log PHP-FPM terakhir".to_string(), fpm_tail));
+    }
+    // Status keluar: periksa handle yang terdaftar tanpa mengambilnya.
+    let arcs: Vec<(&'static str, Arc<Mutex<Option<tokio::process::Child>>>)> = {
+        let processes = state.processes.lock().await;
+        match processes.get(&server.id) {
+            Some(ProcessHandle::Child(arc)) => vec![("proses", arc.clone())],
+            Some(ProcessHandle::Composite { frontend, backend }) => {
+                vec![("frontend", frontend.clone()), ("backend PHP-FPM", backend.clone())]
+            }
+            _ => Vec::new(),
+        }
+    };
+    let mut statuses: Vec<String> = Vec::new();
+    for (label, arc) in arcs {
+        let mut guard = arc.lock().await;
+        match guard.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    statuses.push(format!("{} keluar ({})", label, exit_status_text(status)))
+                }
+                Ok(None) => statuses.push(format!("{} masih berjalan", label)),
+                Err(e) => statuses.push(format!("{} tidak bisa diperiksa ({})", label, e)),
+            },
+            None => statuses.push(format!("{} sudah diambil jalur stop", label)),
+        }
+    }
+    let exit = if statuses.is_empty() {
+        None
+    } else {
+        Some(statuses.join(", "))
+    };
+    (sections, exit)
+}
+
 fn spawn_log_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     reader: R,
     state: AppState,
@@ -1370,10 +1468,15 @@ fn spawn_child_watcher(
                             break;
                         }
                         let tail = stderr_tail(&state, &server.id, 10).await;
+                        let (sections, exit) = failure_diagnostics(&state, &server).await;
                         let msg = format!(
                             "Restart otomatis percobaan {} gagal: {}",
                             attempts_used,
-                            compose_health_error(5, &tail)
+                            append_failure_diagnostics(
+                                &compose_health_error(5, &tail),
+                                &sections,
+                                exit.as_deref(),
+                            )
                         );
                         app_log(&state.pool, "server", "error", &msg, Some(&server.id)).await;
                         kill_child_arc(&new_arc).await;
@@ -1396,6 +1499,8 @@ fn spawn_child_watcher(
                     msg.push_str(". Stderr terakhir:\n");
                     msg.push_str(&tail.join("\n"));
                 }
+                let (sections, _exit) = failure_diagnostics(&state, &server).await;
+                msg = append_failure_diagnostics(&msg, &sections, None);
                 set_status(&state.pool, &server.id, "error", None, None, Some(&msg), false).await;
                 app_log(&state.pool, "server", "error", &msg, Some(&server.id)).await;
                 release_port(&state.pool, &server.id).await;
@@ -1745,7 +1850,7 @@ async fn wait_tcp_ready(port: u16, timeout: Duration) -> bool {
 }
 
 /// Ekor file log (baris terakhir) untuk pesan error jujur.
-fn file_tail(path: &std::path::Path, lines: usize) -> Vec<String> {
+pub(crate) fn file_tail(path: &std::path::Path, lines: usize) -> Vec<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => text
             .lines()
@@ -2597,9 +2702,14 @@ async fn finish_start(
         // Ambil ekor stderr sebelum proses dihentikan agar error_message
         // memuat penyebab nyata dari proses, bukan pesan generik.
         let tail = stderr_tail(state, &server.id, 10).await;
+        let (sections, exit) = failure_diagnostics(state, server).await;
         let msg = format!(
             "{} Bukti probe terakhir: {}",
-            compose_health_error(timeout.as_secs(), &tail),
+            append_failure_diagnostics(
+                &compose_health_error(timeout.as_secs(), &tail),
+                &sections,
+                exit.as_deref(),
+            ),
             probe.evidence()
         );
         update_health_fields(&state.pool, &server.id, &probe, 1, None).await;
@@ -2776,6 +2886,32 @@ mod tests {
     fn health_error_without_stderr_says_so() {
         let msg = compose_health_error(10, &[]);
         assert!(msg.contains("tidak mengeluarkan output stderr"));
+    }
+
+    #[test]
+    fn failure_diagnostics_include_error_log_and_exit_status() {
+        let sections = vec![
+            (
+                "Error log apache terakhir".to_string(),
+                vec!["[mpm_event:error] AH00484: server reached MaxRequestWorkers".to_string()],
+            ),
+            ("Error log PHP-FPM terakhir".to_string(), Vec::new()),
+        ];
+        let msg = append_failure_diagnostics(
+            &compose_health_error(10, &[]),
+            &sections,
+            Some("frontend keluar (exit code 1), backend PHP-FPM masih berjalan"),
+        );
+        assert!(msg.contains("tidak mengeluarkan output stderr"), "{}", msg);
+        assert!(msg.contains("Status proses: frontend keluar (exit code 1)"), "{}", msg);
+        assert!(msg.contains("Error log apache terakhir:\n[mpm_event:error]"), "{}", msg);
+        assert!(!msg.contains("Error log PHP-FPM"), "bagian kosong dilewati: {}", msg);
+    }
+
+    #[test]
+    fn failure_diagnostics_without_evidence_keeps_message() {
+        let msg = append_failure_diagnostics("gagal", &[], None);
+        assert_eq!(msg, "gagal");
     }
 
     #[test]
