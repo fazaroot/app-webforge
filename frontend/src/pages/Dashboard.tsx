@@ -20,12 +20,12 @@ export function Dashboard() {
       <div className="space-y-4">
         <SkeletonCard lines={4} />
         <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl bg-surface dark:bg-darksurface border border-slate-200 dark:border-slate-700 p-4 shadow-sm space-y-2">
+          <div className="wf-glass-card rounded-[22px] p-4 space-y-2">
             <Skeleton className="h-5 w-6" />
             <Skeleton className="h-6 w-1/2" />
             <Skeleton className="h-3 w-2/3" />
           </div>
-          <div className="rounded-xl bg-surface dark:bg-darksurface border border-slate-200 dark:border-slate-700 p-4 shadow-sm space-y-2">
+          <div className="wf-glass-card rounded-[22px] p-4 space-y-2">
             <Skeleton className="h-5 w-6" />
             <Skeleton className="h-6 w-1/2" />
             <Skeleton className="h-3 w-2/3" />
@@ -56,12 +56,12 @@ export function Dashboard() {
       </Card>
 
       <div className="grid grid-cols-2 gap-3">
-        <button type="button" onClick={() => setSection('projects')} className="rounded-xl bg-surface dark:bg-darksurface border border-slate-200 dark:border-slate-700 p-4 text-left shadow-sm">
+        <button type="button" onClick={() => setSection('projects')} className="wf-glass-card rounded-[22px] p-4 text-left">
           <FolderGit2 className="text-primary" size={22} />
           <p className="text-2xl font-bold mt-2">{projects.data?.length ?? '-'}</p>
           <p className="text-xs text-slate-600 dark:text-slate-400">Proyek terdaftar</p>
         </button>
-        <button type="button" onClick={() => setSection('servers')} className="rounded-xl bg-surface dark:bg-darksurface border border-slate-200 dark:border-slate-700 p-4 text-left shadow-sm">
+        <button type="button" onClick={() => setSection('servers')} className="wf-glass-card rounded-[22px] p-4 text-left">
           <Server className="text-primary" size={22} />
           <p className="text-2xl font-bold mt-2">{running}<span className="text-sm text-slate-600 dark:text-slate-400"> / {servers.data?.length ?? '-'}</span></p>
           <p className="text-xs text-slate-600 dark:text-slate-400">Server berjalan</p>

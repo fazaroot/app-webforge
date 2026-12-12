@@ -369,6 +369,17 @@ pub fn find_sendmail_binary(native_lib_dir: Option<&Path>) -> Option<PathBuf> {
     crate::runtime::find_in_path("webforge-sendmail")
 }
 
+/// Quote nilai konfigurasi INI PHP/FPM dengan tanda kutip ganda.
+/// Wajib untuk nilai path/perintah: nativeLibraryDir Android berbentuk
+/// `/data/app/~~<acak>==/com.webforge.mobile-<acak>==/lib/arm64/...`
+/// dan parser INI PHP menolak `~` tak ter-quote ("syntax error,
+/// unexpected '~'"), yang membuat seluruh php-fpm.conf gagal dimuat
+/// di perangkat (bug v0.5.0, 2026-12-12). Backslash dan tanda kutip
+/// di-escape agar nilai tetap utuh.
+pub fn ini_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// Perintah sendmail_path untuk php.ini/FPM: shim WebForge dengan
 /// konfigurasi SMTP di data/mail/smtp.json. Di Android (native dir
 /// diketahui) path shim selalu ditulis agar mail() gagal jujur lewat
@@ -411,29 +422,26 @@ pub fn generate_php_ini_full(
          log_errors = On\n\
          error_reporting = E_ALL\n\
          expose_php = Off\n\
-         sys_temp_dir = \"{}\"\n\
-         upload_tmp_dir = \"{}\"\n\
-         session.save_path = \"{}\"\n",
+         sys_temp_dir = {}\n\
+         upload_tmp_dir = {}\n\
+         session.save_path = {}\n",
         settings.memory_limit.trim(),
         settings.upload_max_filesize.trim(),
         settings.post_max_size.trim(),
         settings.max_execution_time,
-        settings.date_timezone.trim(),
+        ini_quote(settings.date_timezone.trim()),
         if settings.display_errors { "On" } else { "Off" },
-        tmp,
-        tmp,
-        sessions,
+        ini_quote(&tmp),
+        ini_quote(&tmp),
+        ini_quote(&sessions),
     );
     if let Some(cmd) = sendmail_command(data_dir, native_lib_dir) {
-        ini.push_str(&format!("sendmail_path = \"{}\"\n", cmd.replace('"', "\\\"")));
+        ini.push_str(&format!("sendmail_path = {}\n", ini_quote(&cmd)));
     }
     let cacert = cacert_path(data_dir);
     if cacert.is_file() {
-        let p = cacert.to_string_lossy().to_string();
-        ini.push_str(&format!(
-            "openssl.cafile = \"{}\"\ncurl.cainfo = \"{}\"\n",
-            p, p
-        ));
+        let p = ini_quote(&cacert.to_string_lossy());
+        ini.push_str(&format!("openssl.cafile = {p}\ncurl.cainfo = {p}\n"));
     }
     ini
 }
@@ -1030,6 +1038,9 @@ pub fn generate_fpm_config(input: &FpmConfigInput) -> String {
         .to_string();
     let tmp = php_tmp_dir(&input.data_dir).to_string_lossy().to_string();
     let sessions = php_sessions_dir(&input.data_dir).to_string_lossy().to_string();
+    // Semua nilai path di-quote: parser INI FPM menolak karakter
+    // khusus tak ter-quote (terutama `~~` pada nativeLibraryDir
+    // Android di sendmail_path — bug v0.5.0 di perangkat).
     let mut conf = format!(
         "; Dihasilkan otomatis oleh WebForge Mobile — jangan edit manual.\n\
          [global]\n\
@@ -1049,27 +1060,30 @@ pub fn generate_fpm_config(input: &FpmConfigInput) -> String {
          clear_env = no\n\
          env[TMPDIR] = {tmp}\n\
          env[PHPRC] = {data_dir}\n",
-        pid = pid,
-        error_log = error_log,
+        pid = ini_quote(&pid),
+        error_log = ini_quote(&error_log),
         port = input.backend_port,
-        tmp = tmp,
-        data_dir = input.data_dir.to_string_lossy(),
+        tmp = ini_quote(&tmp),
+        data_dir = ini_quote(&input.data_dir.to_string_lossy()),
     );
     if icu_data_path(&input.data_dir).is_file() {
         conf.push_str(&format!(
             "env[ICU_DATA] = {}\n",
-            input.data_dir.join("assets").to_string_lossy()
+            ini_quote(&input.data_dir.join("assets").to_string_lossy())
         ));
     }
     if let Some(cmd) = sendmail_command(&input.data_dir, input.native_lib_dir.as_deref()) {
-        conf.push_str(&format!("php_admin_value[sendmail_path] = {}\n", cmd));
+        conf.push_str(&format!(
+            "php_admin_value[sendmail_path] = {}\n",
+            ini_quote(&cmd)
+        ));
     }
     conf.push_str(&format!(
         "php_admin_value[upload_tmp_dir] = {tmp}\n\
          php_admin_value[session.save_path] = {sessions}\n\
          php_admin_value[sys_temp_dir] = {tmp}\n",
-        tmp = tmp,
-        sessions = sessions,
+        tmp = ini_quote(&tmp),
+        sessions = ini_quote(&sessions),
     ));
     conf
 }
@@ -1119,7 +1133,7 @@ mod tests {
         assert!(ini.contains("upload_max_filesize = 64M"));
         assert!(ini.contains("post_max_size = 64M"));
         assert!(ini.contains("max_execution_time = 60"));
-        assert!(ini.contains("date.timezone = Asia/Jakarta"));
+        assert!(ini.contains("date.timezone = \"Asia/Jakarta\""));
         assert!(ini.contains("display_errors = On"));
         assert!(ini.contains("session.save_path = \"/data/webforge/php-sessions\""));
         assert!(ini.contains("sys_temp_dir = \"/data/webforge/php-tmp\""));
@@ -1360,6 +1374,68 @@ mod tests {
             fpm_validate_args(&path),
             vec!["-t".to_string(), "-y".to_string(), path.to_string_lossy().to_string()]
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Regresi bug perangkat v0.5.0 (2026-12-12): nativeLibraryDir
+    /// Android mengandung `~~` dan `==`; sendmail_path tak ter-quote
+    /// membuat parser INI FPM gagal ("unexpected '~'") sehingga semua
+    /// server komposit FPM gagal start di POCO M6.
+    #[test]
+    fn fpm_config_quotes_android_native_lib_dir() {
+        let dir = std::env::temp_dir().join(format!("wf-fpm-~~-{}", crate::util::new_id()));
+        let data = dir.join("data");
+        // Bentuk nyata nativeLibraryDir Android.
+        let native = PathBuf::from(
+            "/data/app/~~abc123==/com.webforge.mobile-xyz789==/lib/arm64",
+        );
+        let input = FpmConfigInput {
+            data_dir: data.clone(),
+            server_id: "srv-~~".to_string(),
+            backend_port: 19002,
+            native_lib_dir: Some(native),
+        };
+        let conf = generate_fpm_config(&input);
+        let expected = "php_admin_value[sendmail_path] = \"/data/app/~~abc123==/\
+                        com.webforge.mobile-xyz789==/lib/arm64/libsendmail.so --config ";
+        assert!(conf.contains(expected), "conf: {}", conf);
+        // Tidak ada baris nilai path yang memuat ~~ tanpa quote.
+        for line in conf.lines() {
+            if line.contains("~~") {
+                assert!(line.contains('"'), "baris tak ter-quote: {}", line);
+            }
+        }
+        // php.ini dengan native dir yang sama juga harus ter-quote.
+        let ini = generate_php_ini_full(
+            &PhpSettings::default(),
+            &data,
+            input.native_lib_dir.as_deref(),
+        );
+        assert!(
+            ini.contains("sendmail_path = \"/data/app/~~abc123==/"),
+            "ini: {}",
+            ini
+        );
+
+        // Bila php-fpm host tersedia (CI), validasi nyata konfigurasi
+        // hasil generate yang memuat path `~~` tersebut.
+        let fpm = ["php-fpm", "php-fpm8.4", "php-fpm8.3", "php-fpm8.2", "php-fpm8.1"]
+            .iter()
+            .find_map(|name| crate::runtime::find_in_path(name));
+        if let Some(fpm) = fpm {
+            std::fs::create_dir_all(data.join("assets")).unwrap();
+            let path = write_fpm_config(&input).unwrap();
+            let out = std::process::Command::new(&fpm)
+                .args(fpm_validate_args(&path))
+                .output()
+                .expect("jalankan php-fpm -t");
+            assert!(
+                out.status.success(),
+                "php-fpm -t gagal: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

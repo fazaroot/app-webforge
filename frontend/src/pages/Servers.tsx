@@ -175,7 +175,7 @@ function ServerConfigPanel({ server, onError }: { server: ServerInstance; onErro
             )}
           </div>
           {validation && (
-            <div className={`rounded-lg border px-3 py-2 ${validation.valid ? 'bg-success/10 border-success/40' : 'bg-red-50 dark:bg-red-950 border-danger/40'}`}>
+            <div className={`rounded-lg border px-3 py-2 ${validation.valid ? 'bg-success/10 border-success/40' : 'bg-danger/10 border-danger/40'}`}>
               <p className={`text-sm font-medium ${validation.valid ? 'text-success' : 'text-danger'}`}>
                 {validation.valid ? 'Konfigurasi valid.' : 'Konfigurasi tidak valid.'}
               </p>
@@ -658,7 +658,7 @@ export function Servers() {
                   )}
                   {s.error_message && <p className="text-xs text-danger mt-1">{s.error_message}</p>}
                   {lanResults[s.id] && (
-                    <div className={`rounded-lg border px-3 py-2 mt-1 text-xs ${lanResults[s.id].ok ? 'bg-success/10 border-success/40' : 'bg-red-50 dark:bg-red-950 border-danger/40'}`}>
+                    <div className={`rounded-lg border px-3 py-2 mt-1 text-xs ${lanResults[s.id].ok ? 'bg-success/10 border-success/40' : 'bg-danger/10 border-danger/40'}`}>
                       <p className="font-medium">Tes Akses LAN: {lanResults[s.id].ok ? 'berhasil' : 'gagal'}</p>
                       <p className="break-all">
                         {lanResults[s.id].url ?? lanResults[s.id].target ?? '-'}

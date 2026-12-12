@@ -83,23 +83,23 @@ export default function App() {
   }
 
   return (
-    <div className="wf-app min-h-full text-ink dark:text-darkink flex flex-col">
-      <header className="app-header wf-header sticky top-0 z-30 text-white px-4 pb-3 flex items-center gap-3">
+    <div className="wf-app min-h-full w-full max-w-full overflow-x-hidden text-ink dark:text-darkink flex flex-col">
+      <header className="app-header wf-header sticky top-0 z-30 px-4 pb-3 flex items-center gap-3">
         <button type="button" aria-label="Buka menu" onClick={() => setDrawerOpen(true)} className="p-1"><Menu size={22} /></button>
         <div className="min-w-0">
           <p className="font-bold leading-tight">WebForge Mobile</p>
-          <p className="text-xs opacity-95 leading-tight">Faza X TCP · {active?.label}</p>
+          <p className="text-xs font-semibold tracking-wide text-primary leading-tight">Faza X TCP · {active?.label}</p>
         </div>
         <button
           type="button"
           aria-label={isDark ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
           title={isDark ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
           onClick={toggleTheme}
-          className="ml-auto p-2 rounded-lg hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/60"
+          className="ml-auto p-2 rounded-full hover:bg-primary/10 focus:outline-none focus:ring-2 focus:ring-primary/50"
         >
           {isDark ? <Sun size={20} /> : <Moon size={20} />}
         </button>
-        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${health.isSuccess ? 'bg-success' : coreStarting ? 'bg-warning' : 'bg-danger'}`}>
+        <span className={`rounded-full px-2 py-0.5 text-xs font-semibold text-onstatus ${health.isSuccess ? 'bg-success' : coreStarting ? 'bg-warning' : 'bg-danger'}`}>
           {health.isSuccess ? 'Core online' : coreStarting ? 'Menyalakan core…' : health.isLoading ? 'Menghubungi…' : 'Core offline'}
         </span>
       </header>
@@ -107,18 +107,18 @@ export default function App() {
       {drawerOpen && (
         <div className="fixed inset-0 z-40">
           <button type="button" aria-label="Tutup menu" className="absolute inset-0 bg-black/50" onClick={() => setDrawerOpen(false)} />
-          <nav className="drawer-top wf-drawer absolute left-0 top-0 bottom-0 w-64 shadow-xl px-3 pb-4 overflow-auto">
+          <nav className="drawer-top wf-drawer absolute left-0 top-0 bottom-0 w-64 rounded-r-[22px] shadow-xl px-3 pb-4 overflow-auto">
             <div className="flex items-center justify-between mb-3">
               <div>
                 <p className="font-bold">WebForge Mobile</p>
-                <p className="text-xs text-slate-700 dark:text-slate-300">Faza X TCP</p>
+                <p className="text-xs font-semibold tracking-wide text-primary">Faza X TCP</p>
               </div>
               <button type="button" aria-label="Tutup" onClick={() => setDrawerOpen(false)} className="p-1"><X size={20} /></button>
             </div>
             <div className="space-y-1">
               {SECTIONS.map((s) => (
                 <button key={s.id} type="button" onClick={() => go(s.id)}
-                  className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-left ${section === s.id ? 'bg-primary text-white font-medium' : 'hover:bg-slate-100 dark:hover:bg-darkbg'}`}>
+                  className={`w-full flex items-center gap-3 rounded-[14px] px-3 py-2.5 text-sm text-left ${section === s.id ? 'bg-gradient-to-br from-primary to-accent2 text-onaccent font-semibold shadow-glow' : 'hover:bg-primary/10'}`}>
                   <s.icon size={18} /> {s.label}
                 </button>
               ))}
@@ -157,18 +157,18 @@ export default function App() {
         </>)}
       </main>
 
-      <nav className="bottom-nav wf-bottom-nav fixed bottom-0 left-0 right-0 z-30">
-        <div className="max-w-3xl mx-auto grid grid-cols-5">
+      <nav className="bottom-nav fixed bottom-0 left-0 right-0 z-30 px-3">
+        <div className="wf-bottom-nav max-w-3xl mx-auto grid grid-cols-5 rounded-[22px] px-1 py-1">
           {BOTTOM.map((id) => {
             const s = SECTIONS.find((x) => x.id === id) as { id: Section; label: string; icon: typeof LayoutDashboard };
             return (
               <button key={id} type="button" onClick={() => go(id)}
-                className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${section === id ? 'text-primary font-semibold' : 'text-slate-600 dark:text-slate-400'}`}>
+                className={`flex flex-col items-center gap-0.5 rounded-[16px] py-2 text-[11px] ${section === id ? 'bg-primary/15 text-primary font-semibold' : 'text-slate-600 dark:text-slate-400'}`}>
                 <s.icon size={20} /> {s.label}
               </button>
             );
           })}
-          <button type="button" onClick={() => setDrawerOpen(true)} className="flex flex-col items-center gap-0.5 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+          <button type="button" onClick={() => setDrawerOpen(true)} className="flex flex-col items-center gap-0.5 rounded-[16px] py-2 text-[11px] text-slate-600 dark:text-slate-400">
             <Menu size={20} /> Lainnya
           </button>
         </div>

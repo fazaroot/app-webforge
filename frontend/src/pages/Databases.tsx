@@ -180,7 +180,7 @@ export function Databases() {
                 {testConnection.isPending ? 'Menguji koneksi…' : 'Tes Koneksi'}
               </button>
               {testResult && (
-                <div className={`rounded-lg border px-3 py-2 text-sm ${testResult.ok ? 'bg-success/10 border-success/40 text-success' : 'bg-red-50 dark:bg-red-950 border-danger/40 text-danger'}`} role="status">
+                <div className={`rounded-lg border px-3 py-2 text-sm ${testResult.ok ? 'bg-success/10 border-success/40 text-success' : 'bg-danger/10 border-danger/40 text-danger'}`} role="status">
                   {testResult.message}
                 </div>
               )}

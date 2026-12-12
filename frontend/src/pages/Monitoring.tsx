@@ -39,13 +39,13 @@ export function Monitoring() {
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
+                <CartesianGrid strokeDasharray="3 3" stroke="#738096" strokeOpacity={0.25} />
+                <XAxis dataKey="time" tick={{ fontSize: 11, fill: '#738096' }} />
+                <YAxis tick={{ fontSize: 11, fill: '#738096' }} />
+                <Tooltip contentStyle={{ background: 'rgba(18, 25, 39, 0.92)', border: '1px solid rgba(170, 180, 197, 0.16)', borderRadius: 14, color: '#F5F7FA' }} />
                 <Legend />
-                <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#5576E8" dot={false} connectNulls />
-                <Line type="monotone" dataKey="memMB" name="Memori MB" stroke="#2EAD79" dot={false} connectNulls />
+                <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#FF7900" dot={false} connectNulls />
+                <Line type="monotone" dataKey="memMB" name="Memori MB" stroke="#36D399" dot={false} connectNulls />
               </LineChart>
             </ResponsiveContainer>
           </div>

@@ -1,6 +1,6 @@
 [package]
 name = "webforge-sendmail-shim"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Shim sendmail WebForge Mobile: menerima pesan RFC822 ala sendmail dan mengirimnya lewat SMTP"
 

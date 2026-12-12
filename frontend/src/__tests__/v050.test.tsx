@@ -236,7 +236,9 @@ describe('Servers v0.5.0', () => {
 
   it('tombol disabled punya alasan terbaca dan gaya disabled eksplisit', async () => {
     expect(btnPrimary).toContain('disabled:cursor-not-allowed');
-    expect(btnPrimary).toContain('disabled:bg-slate-300');
+    // Tema NEXORA: tombol primer bergradasi orange, disabled jadi gradasi slate eksplisit.
+    expect(btnPrimary).toContain('disabled:from-slate-300');
+    expect(btnPrimary).toContain('disabled:to-slate-300');
     expect(btnPrimary).not.toContain('opacity-50');
     const { container } = renderWithQuery(<Servers />);
     const createButton = await screen.findByRole('button', { name: 'Buat server' });

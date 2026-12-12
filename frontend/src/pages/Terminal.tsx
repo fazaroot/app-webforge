@@ -91,10 +91,10 @@ export function Terminal() {
           <ProjectPicker />
           <p className="text-xs text-slate-600 dark:text-slate-400">Perintah dijalankan dengan sh -c di folder proyek aktif (atau workspace bila belum dipilih), timeout 30 detik.
             {transport && <> Transport terakhir: {transport === 'ws' ? 'WebSocket' : 'HTTP'}.</>}</p>
-          <div ref={outputRef} className="rounded-lg bg-[#0D1117] text-slate-100 p-3 h-64 overflow-auto font-mono text-xs whitespace-pre-wrap">
-            {lines.length === 0 ? <span className="text-slate-600 dark:text-slate-400">Belum ada keluaran. Ketik perintah di bawah.</span> :
+          <div ref={outputRef} className="rounded-[16px] border border-success/25 bg-[#05070C] text-[#D8FFE8] p-3 h-64 overflow-auto font-mono text-xs whitespace-pre-wrap">
+            {lines.length === 0 ? <span className="text-slate-400">Belum ada keluaran. Ketik perintah di bawah.</span> :
               lines.map((l, i) => (
-                <div key={i} className={l.kind === 'cmd' ? 'text-emerald-300' : l.kind === 'err' ? 'text-red-300' : l.kind === 'info' ? 'text-slate-600 dark:text-slate-400' : ''}>{l.text}</div>
+                <div key={i} className={l.kind === 'cmd' ? 'text-[#36D399]' : l.kind === 'err' ? 'text-[#FF5C70]' : l.kind === 'info' ? 'text-slate-400' : ''}>{l.text}</div>
               ))}
           </div>
           <div className="flex gap-2">

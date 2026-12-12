@@ -143,7 +143,7 @@ function MailSettingsCard() {
             </button>
             {testReason && <p className="text-xs text-slate-800 dark:text-slate-200" role="status">Tombol nonaktif: {testReason}</p>}
             {testResult && (
-              <div className={`rounded-lg border px-3 py-2 text-sm ${testResult.ok ? 'bg-success/10 border-success/40' : 'bg-red-50/90 dark:bg-red-950/70 border-danger/50'}`}>
+              <div className={`rounded-lg border px-3 py-2 text-sm ${testResult.ok ? 'bg-success/10 border-success/40' : 'bg-danger/10 border-danger/50'}`}>
                 <p className="font-medium">{testResult.ok ? 'Email tes terkirim.' : 'Email tes gagal.'} ({testResult.duration_ms} ms)</p>
                 {testResult.error && <p className="text-danger break-all">{testResult.error}</p>}
                 {testResult.output && <pre className="text-xs font-mono whitespace-pre-wrap break-all mt-1">{testResult.output}</pre>}
@@ -352,7 +352,7 @@ export function Settings() {
 
       <Card title="Tentang">
         <div className="text-sm space-y-1">
-          <p><strong>WebForge Mobile</strong> v0.5.0</p>
+          <p><strong>WebForge Mobile</strong> v0.5.1</p>
           <p>Brand: <strong>Faza X TCP</strong></p>
           <p className="text-slate-700 dark:text-slate-300">Lingkungan server web dan pengembangan lokal di Android: server, runtime, database, terminal, dan file manager berjalan nyata di perangkat ini.</p>
         </div>

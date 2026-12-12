@@ -414,15 +414,17 @@ pub fn generate_mariadb_cnf(port: u16, home: &Path, share_dir: &Path) -> String 
          character-set-server = utf8mb4\n\
          collation-server = utf8mb4_unicode_ci\n\
          default-storage-engine = InnoDB\n",
-        home = home.to_string_lossy(),
-        data = mariadb_data_dir(home).to_string_lossy(),
-        socket = mariadb_socket_path(home).to_string_lossy(),
-        pid = mariadb_pid_path(home).to_string_lossy(),
+        // Nilai path di-quote: parser option-file menolak/menafsirkan
+        // karakter khusus tak ter-quote (pola sama dengan php.ini/FPM).
+        home = crate::php::ini_quote(&home.to_string_lossy()),
+        data = crate::php::ini_quote(&mariadb_data_dir(home).to_string_lossy()),
+        socket = crate::php::ini_quote(&mariadb_socket_path(home).to_string_lossy()),
+        pid = crate::php::ini_quote(&mariadb_pid_path(home).to_string_lossy()),
         port = port,
-        tmp = mariadb_tmp_dir(home).to_string_lossy(),
-        charsets = share_dir.join("charsets").to_string_lossy(),
-        share = share_dir.to_string_lossy(),
-        error_log = mariadb_error_log_path(home).to_string_lossy(),
+        tmp = crate::php::ini_quote(&mariadb_tmp_dir(home).to_string_lossy()),
+        charsets = crate::php::ini_quote(&share_dir.join("charsets").to_string_lossy()),
+        share = crate::php::ini_quote(&share_dir.to_string_lossy()),
+        error_log = crate::php::ini_quote(&mariadb_error_log_path(home).to_string_lossy()),
     )
 }
 
@@ -749,17 +751,17 @@ mod tests {
         assert!(cnf.contains("port = 53306"));
         assert!(cnf.contains("bind-address = 127.0.0.1"));
         assert!(cnf.contains(
-            "socket = /data/app/databases-services/inst-1/mariadb/run/mysqld.sock"
+            "socket = \"/data/app/databases-services/inst-1/mariadb/run/mysqld.sock\""
         ));
-        assert!(cnf.contains("datadir = /data/app/databases-services/inst-1/mariadb/data"));
+        assert!(cnf.contains("datadir = \"/data/app/databases-services/inst-1/mariadb/data\""));
         assert!(cnf.contains(
-            "character-sets-dir = /data/app/databases-services/inst-1/mariadb/share/mysql/charsets"
+            "character-sets-dir = \"/data/app/databases-services/inst-1/mariadb/share/mysql/charsets\""
         ));
         assert!(cnf.contains("skip-name-resolve"));
         assert!(cnf.contains("innodb_buffer_pool_size = 64M"));
         assert!(cnf.contains("innodb_use_native_aio = OFF"));
         assert!(cnf.contains(
-            "log-error = /data/app/databases-services/inst-1/mariadb/error.log"
+            "log-error = \"/data/app/databases-services/inst-1/mariadb/error.log\""
         ));
     }
 

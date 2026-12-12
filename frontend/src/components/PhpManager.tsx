@@ -267,7 +267,7 @@ export function PhpManager() {
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {extensions.map((e) => (
-                  <span key={e} className="rounded-full bg-slate-100/80 dark:bg-darkbg/70 border border-sky-200 dark:border-cyan-400/30 px-2 py-0.5 text-xs font-mono">{e}</span>
+                  <span key={e} className="rounded-full bg-slate-100/80 dark:bg-darkbg/70 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-xs font-mono">{e}</span>
                 ))}
               </div>
             )}

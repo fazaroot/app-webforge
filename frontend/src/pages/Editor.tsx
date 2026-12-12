@@ -20,6 +20,18 @@ import { Card, EmptyBox, ErrorBox, LoadingBox, btnGhost, btnPrimary, inputCls } 
 import { ProjectPicker } from '../components/ProjectPicker';
 import { useAppStore } from '../store';
 
+// Aksen visual NEXORA Neon Orange untuk editor (kursor, seleksi, baris aktif).
+const nexoraEditorTheme = EditorView.theme({
+  '&.cm-focused .cm-cursor': { borderLeftColor: '#FF7900' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'rgba(255, 121, 0, 0.28) !important' },
+  '.cm-activeLine': { backgroundColor: 'rgba(255, 121, 0, 0.07)' },
+  '.cm-activeLineGutter': { backgroundColor: 'rgba(255, 121, 0, 0.12)' },
+});
+const nexoraDarkEditorTheme = EditorView.theme({
+  '&': { backgroundColor: '#0D111B', color: '#F5F7FA' },
+  '.cm-gutters': { backgroundColor: '#0D111B', color: '#738096', borderRight: '1px solid rgba(170, 180, 197, 0.16)' },
+}, { dark: true });
+
 function languageFor(path: string): Extension | null {
   const ext = path.split('.').pop()?.toLowerCase() ?? '';
   switch (ext) {
@@ -133,7 +145,8 @@ export function Editor() {
       }),
     ];
     if (lang) extensions.push(lang);
-    if (dark) extensions.push(oneDark);
+    if (dark) extensions.push(oneDark, nexoraDarkEditorTheme);
+    extensions.push(nexoraEditorTheme);
     const view = new EditorView({
       state: EditorState.create({ doc: activeTab.content, extensions }),
       parent: hostRef.current,
@@ -202,7 +215,7 @@ export function Editor() {
           <>
             <div className="flex flex-wrap gap-1 mb-2">
               {tabs.map((t) => (
-                <span key={t.path} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs ${t.path === activePath ? 'bg-primary text-white' : 'bg-slate-100 dark:bg-darkbg'}`}>
+                <span key={t.path} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs ${t.path === activePath ? 'bg-gradient-to-br from-primary to-accent2 text-onaccent font-semibold' : 'bg-slate-100 dark:bg-darkbg'}`}>
                   <button type="button" onClick={() => setActivePath(t.path)}>{t.path}{t.dirty ? ' •' : ''}</button>
                   <button type="button" aria-label={`Tutup ${t.path}`} onClick={() => closeTab(t.path)}><X size={12} /></button>
                 </span>
@@ -217,7 +230,7 @@ export function Editor() {
               </button>
             </div>
             {findInfo && <p className="text-xs text-slate-600 dark:text-slate-400 mb-1">{findInfo}</p>}
-            <div ref={hostRef} className="rounded-lg border border-slate-200 dark:border-slate-700 h-[420px] overflow-hidden bg-white dark:bg-darkbg" />
+            <div ref={hostRef} className="rounded-[16px] border border-slate-200 dark:border-slate-700 h-[420px] overflow-hidden bg-white dark:bg-[#0D111B]" />
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">Titik (•) berarti ada perubahan belum disimpan. Simpan menulis file nyata lewat API.</p>
           </>
         )}

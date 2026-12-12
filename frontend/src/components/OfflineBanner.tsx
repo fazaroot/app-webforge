@@ -7,7 +7,7 @@ export function OfflineBanner({ onRetry, retrying, loadError }: {
   loadError?: string | null;
 }) {
   return (
-    <div className="rounded-xl bg-danger text-white px-4 py-3 flex items-center justify-between gap-3" role="alert">
+    <div className="rounded-[22px] bg-danger text-onstatus px-4 py-3 flex items-center justify-between gap-3 shadow-glow" role="alert">
       <div className="flex items-center gap-2">
         <WifiOff size={18} />
         <div>
@@ -16,7 +16,7 @@ export function OfflineBanner({ onRetry, retrying, loadError }: {
           {loadError && <p className="text-xs mt-1 break-all">Penyebab: {loadError}</p>}
         </div>
       </div>
-      <button type="button" onClick={onRetry} disabled={retrying} className="shrink-0 rounded-lg border border-white/70 bg-white text-danger px-3 py-1.5 text-sm font-medium disabled:bg-slate-300 disabled:text-slate-800 disabled:border-slate-100 disabled:cursor-not-allowed">
+      <button type="button" onClick={onRetry} disabled={retrying} className="shrink-0 rounded-full border border-white/70 bg-white text-danger px-3 py-1.5 text-sm font-semibold disabled:bg-slate-300 disabled:text-slate-800 disabled:border-slate-100 disabled:cursor-not-allowed">
         {retrying ? 'Mencoba…' : 'Coba lagi'}
       </button>
     </div>
